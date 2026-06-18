@@ -1,6 +1,6 @@
 # Scoring Methodology
 
-This phase does not change `src/scorer.py`, `src/ranker.py`, `src/reasoning.py`, or `src/trust_checks.py`. Instead, it corrects the upstream job-description profile and candidate feature extraction so later scoring phases can distinguish genuine career evidence from keyword stuffing.
+This phase leaves `src/scorer.py`, `src/ranker.py`, `src/reasoning.py`, and `src/rank.py` unchanged. It adds a conservative trust layer in `src/trust_checks.py` so later scoring phases can distinguish genuine career evidence from contradictions, stuffing, and honeypot-style profiles without over-excluding legitimate candidates.
 
 ## 1. JD Profile
 
@@ -120,3 +120,70 @@ The implementation follows these phase rules:
 - `open_to_work`
 
 It now also includes the new derived features so future scoring phases can consume them without another extractor rewrite.
+
+## 7. Phase 5 Trust Layer
+
+`src/trust_checks.py` now produces a structured `TrustAssessment`:
+
+- `hard_excluded`
+- `hard_flags`
+- `soft_flags`
+- `trust_multiplier`
+- `soft_penalty_points`
+- `audit_details`
+
+The trust layer is deterministic and uses the fixed evaluation date `2026-06-18`.
+
+### Hard checks
+
+- Expert skill claims with `duration_months = 0`
+  - `>= 3` contradictions: hard exclusion
+  - `1-2` contradictions: severe soft penalty
+- Invalid or impossible career dates
+  - invalid ISO dates
+  - non-current roles with missing end dates
+  - end date before start date
+- Severe unexplained full-time employment overlaps
+  - large overlapping intervals are excluded
+  - moderate overlaps are soft-flagged
+- Severe experience mismatch
+  - compares claimed `years_of_experience` against unique observed career timeline months
+  - only extreme mismatch is excluded
+  - moderate mismatch is soft-flagged
+- Keyword-stuffed nontechnical profiles
+  - current title and full title history are nontechnical
+  - career descriptions show no technical evidence
+  - AI/retrieval evidence appears only in the skills list
+- Implausible seniority
+  - majority-senior title histories with implausibly low total experience are flagged conservatively
+
+### Soft checks
+
+- Suspicious skill count
+- All skills advanced/expert with zero endorsements
+- More than 10 years of experience with only one career entry
+- Profile completeness below 40 with 15 or more skills
+- Strong AI skill-list match with zero AI evidence in career descriptions
+- Entire consulting/services career without product ownership evidence
+- Recent AI pivot under 12 months with no prior ML history
+- CV/speech/robotics-dominant profile without retrieval/search/ranking evidence
+- Response-rate and response-time contradiction
+- Non-India candidate without willingness to relocate
+- Inactive profile
+- Long notice period
+
+### Trust multiplier
+
+Base multiplier comes only from verification coverage:
+
+- `3` verified channels: `1.00`
+- `2`: `0.95`
+- `1`: `0.90`
+- `0`: `0.80`
+
+Small extra reductions are reserved for internal consistency contradictions such as:
+
+- advanced/expert claims with zero endorsements
+- very high response rate paired with very slow response time
+
+The multiplier is bounded to `[0.65, 1.00]`, and all adjustments are written into `audit_details`.
