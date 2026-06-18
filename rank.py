@@ -1,143 +1,139 @@
 #!/usr/bin/env python3
 """
-HireSense AI - Main CLI Entrypoint
-India Runs Intelligent Candidate Discovery & Ranking Challenge
+HireSense AI Phase 7 ranking entrypoint.
 """
+
+from __future__ import annotations
 
 import argparse
 import sys
-import os
 import time
 from pathlib import Path
+
 from dotenv import load_dotenv
 
-# Ensure the root of the project is in python path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from src.utils import setup_logger
-from src.data_loader import load_candidates_generator, load_job_description
-from src.jd_profile import parse_job_description
+from src.data_loader import JSONLStreamStats, load_candidates_generator, load_job_description
 from src.feature_extractor import FeatureExtractor
+from src.jd_profile import DEFAULT_EVALUATION_DATE, parse_job_description
+from src.ranker import CandidateRanker
 from src.scorer import Scorer
 from src.trust_checks import TrustChecker
-from src.reasoning import ReasoningGenerator
-from src.ranker import CandidateRanker
+from src.utils import setup_logger
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="HireSense AI: Candidate Discovery and Ranking Engine"
-    )
-    parser.add_argument(
-        "--jd",
-        type=str,
-        default="data/job_description.docx",
-        help="Path to the official Job Description docx file."
-    )
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="HireSense AI Phase 7 ranking engine")
+    parser.add_argument("--jd", default="data/job_description.docx", help="Path to the job description DOCX.")
     parser.add_argument(
         "--candidates",
-        type=str,
         default="data/candidates.jsonl",
-        help="Path to the official candidates.jsonl dataset."
+        help="Path to the candidates JSONL dataset.",
     )
     parser.add_argument(
+        "--out",
         "--output",
-        type=str,
+        dest="output",
         default="outputs/submission.csv",
-        help="Path to save the final top-100 ranked candidates CSV."
+        help="Path to the submission CSV output.",
+    )
+    parser.add_argument(
+        "--audit-out",
+        default="outputs/top-200-audit.csv",
+        help="Path to the top-200 audit CSV output.",
     )
     return parser.parse_args()
 
-def main():
-    # Load configuration
+
+def _validator_path() -> Path:
+    return Path("data/validate_submission.py")
+
+
+def _run_validator(output_path: Path) -> tuple[bool, str]:
+    validator_path = _validator_path()
+    namespace: dict[str, object] = {}
+    with validator_path.open("r", encoding="utf-8") as handle:
+        exec(compile(handle.read(), str(validator_path), "exec"), namespace)
+    errors = namespace["validate_submission"](str(output_path))
+    if errors:
+        return False, "; ".join(str(error) for error in errors)
+    return True, "Submission is valid."
+
+
+def main() -> int:
     load_dotenv()
-    
     args = parse_args()
     logger = setup_logger("rank_pipeline")
-    
-    logger.info("Initializing HireSense AI candidate ranking system...")
-    logger.info(f"Target Job Description: {args.jd}")
-    logger.info(f"Candidate Profiles Dataset: {args.candidates}")
-    logger.info(f"Target Output Path: {args.output}")
 
     start_time = time.time()
-
-    # Phase 1 Placeholder Logic
-    # Verify inputs exist
     jd_path = Path(args.jd)
     candidates_path = Path(args.candidates)
-    
+    submission_path = Path(args.output)
+    audit_path = Path(args.audit_out)
+
     if not jd_path.exists():
-        logger.warning(f"Job Description file not found at {jd_path}. Running with simulated mock JD.")
+        raise FileNotFoundError(f"Job description file not found: {jd_path}")
     if not candidates_path.exists():
-        logger.warning(f"Candidates file not found at {candidates_path}. Running with simulated mock candidates.")
+        raise FileNotFoundError(f"Candidates file not found: {candidates_path}")
 
-    # 1. Load Job Description
-    logger.info("[PLANNED] Loading and profiling job description...")
-    raw_jd = load_job_description(str(jd_path))
-    jd_profile = parse_job_description(raw_jd)
-    
-    # 2. Initialize modules
-    logger.info("[PLANNED] Initializing processing pipelines...")
-    feature_extractor = FeatureExtractor(jd_profile)
-    scorer = Scorer()
-    trust_checker = TrustChecker()
-    reasoning_gen = ReasoningGenerator()
-    ranker = CandidateRanker()
+    logger.info("Loading job description from %s", jd_path)
+    jd_profile = parse_job_description(load_job_description(str(jd_path)))
 
-    # 3. Process candidates (Stream/Batch generator to fit within 16GB RAM)
-    logger.info("[PLANNED] Streaming and evaluating candidates...")
-    candidates_processed = 0
-    scored_candidates = []
+    logger.info("Initializing feature extraction, trust, scorer, and ranker modules")
+    extractor = FeatureExtractor(jd_profile=jd_profile, evaluation_date=DEFAULT_EVALUATION_DATE)
+    trust_checker = TrustChecker(evaluation_date=DEFAULT_EVALUATION_DATE)
+    scorer = Scorer(
+        evaluation_date=DEFAULT_EVALUATION_DATE,
+        feature_extractor=extractor,
+        trust_checker=trust_checker,
+    )
+    ranker = CandidateRanker(scorer=scorer)
 
-    # Get candidate stream
-    candidate_stream = load_candidates_generator(str(candidates_path))
-    
-    # Process stream (in future phases, this will run on all 100,000 records)
-    for raw_candidate in candidate_stream:
-        # Check constraints (e.g. time limit)
-        if time.time() - start_time > 290: # Keep 10s safety buffer for the 5-minute limit
-            logger.warning("Approaching 5-minute constraint. Stopping search.")
-            break
-            
-        # Perform trust verification
-        passed_trust, flags = trust_checker.verify(raw_candidate)
-        if not passed_trust:
-            continue
-            
-        # Extract features
-        features = feature_extractor.extract_scoring_features(raw_candidate)
-        
-        # Calculate scoring metrics
-        score = scorer.compute_score(features)
-        
-        # Generate human-readable logic justification
-        reasoning = reasoning_gen.generate(raw_candidate, features, score)
-        
-        scored_candidates.append({
-            "candidate_id": raw_candidate.get("candidate_id", "CAND_0000000"),
-            "score": score,
-            "reasoning": reasoning
-        })
-        
-        candidates_processed += 1
-        if candidates_processed >= 100: # Limit processing for mock run
-            break
+    stream_stats = JSONLStreamStats()
+    candidate_stream = load_candidates_generator(str(candidates_path), stats=stream_stats)
 
-    # 4. Rank candidates and resolve tie-breakers
-    logger.info("[PLANNED] Ranking candidates and selecting top 100...")
-    top_candidates = ranker.select_top_k(scored_candidates, k=100)
+    logger.info("Streaming candidates from %s", candidates_path)
+    ranking_result = ranker.process_stream(candidate_stream)
 
-    # 5. Output results
-    logger.info(f"[PLANNED] Saving final shortlist to {args.output}...")
-    output_dir = Path(args.output).parent
-    output_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Write placeholder output to demonstrate pipeline validity
-    ranker.write_submission_csv(top_candidates, args.output)
-    
+    logger.info("Writing submission to %s", submission_path)
+    ranker.write_submission_csv(ranking_result["submission_rows"], str(submission_path))
+
+    logger.info("Writing audit CSV to %s", audit_path)
+    ranker.write_audit_csv(ranking_result["audit_rows"], str(audit_path))
+
+    validator_ok, validator_message = _run_validator(submission_path)
     elapsed = time.time() - start_time
-    logger.info(f"Pipeline executed successfully. Processed {candidates_processed} records. Output written to {args.output}.")
-    logger.info(f"Total time elapsed: {elapsed:.2f} seconds.")
+    stats = ranking_result["stats"]
+
+    logger.info("Processed %s records (%s malformed, %s blank)", stream_stats.yielded_records, stream_stats.skipped_malformed_lines, stream_stats.skipped_blank_lines)
+    logger.info("Submission rows: %s | Audit rows: %s", stats.submitted_rows, stats.audit_rows)
+    logger.info("Top-10 eligible candidates seen: %s", stats.top10_eligible_seen)
+    logger.info("Hard exclusions skipped: %s", stats.hard_exclusions)
+    logger.info(
+        "Submission score range: %.4f -> %.4f | Final score range: %.4f -> %.4f",
+        stats.submission_score_max,
+        stats.submission_score_min,
+        stats.final_score_max,
+        stats.final_score_min,
+    )
+    logger.info("Validator result: %s", validator_message)
+    logger.info("Total runtime: %.2f seconds", elapsed)
+
+    print(f"submission_csv={submission_path}")
+    print(f"audit_csv={audit_path}")
+    print(f"rows={stats.submitted_rows}")
+    print(f"top10_eligible_seen={stats.top10_eligible_seen}")
+    print(f"hard_exclusions={stats.hard_exclusions}")
+    print(f"submission_score_max={stats.submission_score_max:.4f}")
+    print(f"submission_score_min={stats.submission_score_min:.4f}")
+    print(f"final_score_max={stats.final_score_max:.4f}")
+    print(f"final_score_min={stats.final_score_min:.4f}")
+    print(f"validator={'PASS' if validator_ok else 'FAIL'}")
+    print(f"runtime_seconds={elapsed:.2f}")
+
+    return 0 if validator_ok else 1
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
