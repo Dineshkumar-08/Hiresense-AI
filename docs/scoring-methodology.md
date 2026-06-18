@@ -1,189 +1,146 @@
 # Scoring Methodology
 
-This phase leaves `src/scorer.py`, `src/ranker.py`, `src/reasoning.py`, and `src/rank.py` unchanged. It adds a conservative trust layer in `src/trust_checks.py` so later scoring phases can distinguish genuine career evidence from contradictions, stuffing, and honeypot-style profiles without over-excluding legitimate candidates.
+Phase 6 replaces the legacy weighted scorer in `src/scorer.py` with a deterministic, source-aware scoring engine that consumes the Phase 5 feature extraction and trust outputs.
 
-## 1. JD Profile
+## 1. Design Goals
 
-`src/jd_profile.py` now returns a deterministic structured profile for the `Senior AI Engineer - Founding Team` role. The profile contains:
+- Keep scoring fully offline and deterministic.
+- Weight career-description evidence much more heavily than skill-list evidence.
+- Cap skill-only matches so keyword stuffing cannot dominate.
+- Use the fixed evaluation date `2026-06-18`.
+- Reuse `trust_multiplier` and `soft_penalty_points` from `src/trust_checks.py`.
+- Hard-excluded candidates always score `0`.
+- Missing GitHub remains neutral and is never defaulted to `50`.
+- Avoid double-penalizing trust issues inside the base category score.
 
-- A fixed evaluation date: `2026-06-18`
-- Experience targets: `5-9` years with a `7` year ideal midpoint
-- Required and preferred skill lists for compatibility with the existing scorer
-- Term groups for:
-  - retrieval and embeddings
-  - ranking and recommendation
-  - vector databases and hybrid search
-  - evaluation terms such as `NDCG`, `MRR`, `MAP`, and `A/B testing`
-  - production and scale evidence
-  - Python engineering quality
-  - LLM fine-tuning: `LoRA`, `QLoRA`, `PEFT`
-  - product/startup signals
-  - consulting-company penalties
-  - strong AI titles, adjacent technical titles, and nontechnical titles
-  - CV, speech, and robotics-only signals
-  - location tiers and normalized synonyms
+## 2. Returned Score Shape
 
-The parser is intentionally deterministic for this role and does not depend on heuristic regex extraction.
+`Scorer.score_candidate(...)` now returns a `ScoreResult` containing:
 
-## 2. Source-Aware Candidate Extraction
+- `candidate_id`
+- `technical_core`
+- `experience_quality`
+- `role_trajectory`
+- `location_logistics`
+- `behavioral_fit`
+- `base_score`
+- `availability_multiplier`
+- `trust_multiplier`
+- `soft_penalty_points`
+- `final_score`
+- `hard_excluded`
+- `hard_flags`
+- `soft_flags`
+- `evidence_summary`
+- `top10_eligible`
 
-`src/feature_extractor.py` no longer relies on one flattened candidate text blob as its primary representation. Instead, it preserves separate source buckets:
+`Scorer.compute_score(...)` remains as the float-compatible path and returns `final_score`.
 
-- `profile_title`
-- `headline`
-- `summary`
-- `skills_list`
-- `career_titles`
-- `career_descriptions`
-- `certifications`
-- `education`
+## 3. Category Caps
 
-These sources are stored under `source_texts`, and derived features are computed from the relevant source rather than from mixed text.
+The base score is capped at `100`:
 
-## 3. Derived Evidence Features
+- Technical Core: `40`
+- Experience Quality: `25`
+- Role & Trajectory: `15`
+- Location & Logistics: `10`
+- Behavioral Fit: `10`
 
-The extractor emits separate description-vs-skill evidence for the role’s highest-signal technical areas:
+### Technical Core
 
-- `retrieval_*`
-- `ranking_*`
-- `vector_db_*`
-- `evaluation_*`
-- `fine_tuning_*`
-- `python_*`
+This category is source-aware. Career-description evidence is scored with much higher weight than skills evidence.
 
-Each family includes:
+- Retrieval/ranking production evidence: `16`
+- Evaluation framework evidence: `8`
+- Vector DB / search infra evidence: `8`
+- Python engineering evidence: `4`
+- Fine-tuning evidence: `4`
 
-- `*_career_description_evidence`
-- `*_skills_evidence`
-- `*_career_description_present`
-- `*_skills_present`
+If a signal appears only in the skills list, the component is capped at a small fraction of the category maximum. Description evidence unlocks the higher range.
 
-This preserves the distinction between:
+### Experience Quality
 
-- a candidate who listed `FAISS` or `Embeddings` in skills
-- a candidate whose role description says they built and deployed retrieval systems
+- Product company ratio: `10`
+- Experience band fit around 7 years: `6`
+- Current hands-on technical work: `5`
+- Applied ML/AI career ratio: `4`
 
-Additional technical evidence includes:
+### Role & Trajectory
 
-- `production_deployment_evidence`
-- `scale_metrics_evidence`
+- Current or recent title alignment: `7`
+- Career trajectory toward ML/search/retrieval: `5`
+- Domain relevance versus CV/speech/robotics dominance: `3`
 
-## 4. Derived Career and Logistics Features
+### Location & Logistics
 
-The extractor now also derives:
+- Location practicality: `6`
+- Notice period: `4`
 
-- `total_career_months`
-- `applied_ml_career_ratio`
-- `product_company_ratio`
-- `consulting_company_ratio`
-- `current_hands_on_technical_role`
-- `career_trajectory_score`
-- `career_trajectory_label`
-- `cv_speech_robotics_dominance`
-- `recent_ai_pivot_under_12_months`
-- `normalized_location_tier`
-- `normalized_location_tier_label`
-- `notice_period_days`
-- `willing_to_relocate`
-- `days_since_active`
-- `open_to_work_status`
-- `response_rate`
-- `interview_completion`
-- `offer_acceptance`
-- `profile_completeness`
-- `verification_count`
-- `github_score`
+### Behavioral Fit
 
-## 5. Safety and Determinism Rules
+- Open to work: `2`
+- Recruiter response rate: `3`
+- Interview completion: `2`
+- Offer acceptance: `1`
+- Response time: `1`
+- Profile completeness: `1`
 
-The implementation follows these phase rules:
+## 4. Final Formula
 
-- Missing GitHub stays `-1` or `None`; it is never defaulted to `50` in the extractor.
-- Missing dates and signals remain `None` where appropriate.
-- All calculations are offline and CPU-efficient.
-- No `datetime.now()` calls are used; date-based features use the fixed configurable evaluation date.
-- Ratio features are based on observed career months only and use `0.0` when the denominator is missing.
+```text
+final_score =
+(base_score × availability_multiplier × trust_multiplier)
+− soft_penalty_points
+```
 
-## 6. Compatibility With Current Scorer
+The final score is bounded to `[0, 105]`.
 
-`extract_scoring_features()` still returns the legacy scorer inputs:
+## 5. Availability Multiplier
 
-- `required_skills_match_ratio`
-- `preferred_skills_match_ratio`
-- `avg_relevant_assessment_score`
-- `exp_*`
-- `education_tier`
-- `profile_completeness`
-- `github_activity`
-- `response_rate`
-- `notice_period`
-- `open_to_work`
+Availability is applied after the category sum:
 
-It now also includes the new derived features so future scoring phases can consume them without another extractor rewrite.
+- active `<= 30` days: `1.05`
+- `31–90` days: `1.00`
+- `91–180` days: `0.75`
+- `> 180` days: `0.50`
 
-## 7. Phase 5 Trust Layer
+## 6. Trust Handling
 
-`src/trust_checks.py` now produces a structured `TrustAssessment`:
+The scorer does not re-implement trust checks. It consumes the structured Phase 5 trust output:
 
 - `hard_excluded`
 - `hard_flags`
 - `soft_flags`
 - `trust_multiplier`
 - `soft_penalty_points`
-- `audit_details`
 
-The trust layer is deterministic and uses the fixed evaluation date `2026-06-18`.
+This keeps trust penalties centralized and avoids double penalties. Category scores reflect fit. Trust handles contradictions, stuffing, implausibility, and audit risk.
 
-### Hard checks
+## 7. Top-10 Eligibility Gate
 
-- Expert skill claims with `duration_months = 0`
-  - `>= 3` contradictions: hard exclusion
-  - `1-2` contradictions: severe soft penalty
-- Invalid or impossible career dates
-  - invalid ISO dates
-  - non-current roles with missing end dates
-  - end date before start date
-- Severe unexplained full-time employment overlaps
-  - large overlapping intervals are excluded
-  - moderate overlaps are soft-flagged
-- Severe experience mismatch
-  - compares claimed `years_of_experience` against unique observed career timeline months
-  - only extreme mismatch is excluded
-  - moderate mismatch is soft-flagged
-- Keyword-stuffed nontechnical profiles
-  - current title and full title history are nontechnical
-  - career descriptions show no technical evidence
-  - AI/retrieval evidence appears only in the skills list
-- Implausible seniority
-  - majority-senior title histories with implausibly low total experience are flagged conservatively
+`top10_eligible` is `True` only when all of the following hold:
 
-### Soft checks
+- no hard exclusion
+- direct career-description evidence for retrieval, ranking, search, or embeddings
+- product-company evidence or strong ownership evidence
+- activity within 90 days
+- not pure research-only
+- not CV/speech/robotics-only dominant
+- practical India location or explicit relocation willingness
+- acceptable trust quality
 
-- Suspicious skill count
-- All skills advanced/expert with zero endorsements
-- More than 10 years of experience with only one career entry
-- Profile completeness below 40 with 15 or more skills
-- Strong AI skill-list match with zero AI evidence in career descriptions
-- Entire consulting/services career without product ownership evidence
-- Recent AI pivot under 12 months with no prior ML history
-- CV/speech/robotics-dominant profile without retrieval/search/ranking evidence
-- Response-rate and response-time contradiction
-- Non-India candidate without willingness to relocate
-- Inactive profile
-- Long notice period
+This gate is stricter than general scoring because the challenge overweights `NDCG@10`.
 
-### Trust multiplier
+## 8. Auditability
 
-Base multiplier comes only from verification coverage:
+`evidence_summary` records:
 
-- `3` verified channels: `1.00`
-- `2`: `0.95`
-- `1`: `0.90`
-- `0`: `0.80`
+- description evidence counts
+- skill evidence counts
+- product and ML career ratios
+- trajectory label
+- activity and logistics context
+- trust summary
+- neutral GitHub treatment
 
-Small extra reductions are reserved for internal consistency contradictions such as:
-
-- advanced/expert claims with zero endorsements
-- very high response rate paired with very slow response time
-
-The multiplier is bounded to `[0.65, 1.00]`, and all adjustments are written into `audit_details`.
+This makes each score inspectable without adding non-deterministic reasoning logic to the scorer itself.
