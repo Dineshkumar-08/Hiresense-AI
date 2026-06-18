@@ -1,7 +1,8 @@
 import csv
+from pathlib import Path
 from typing import Any, Dict, List
 
-from src.ranker import AUDIT_COLUMNS, SUBMISSION_COLUMNS, CandidateRanker
+from src.ranker import AUDIT_COLUMNS, REVIEW_COLUMNS, SUBMISSION_COLUMNS, CandidateRanker
 from src.scorer import ScoreResult
 
 
@@ -108,6 +109,8 @@ def test_ranker_submission_output_meets_required_constraints(tmp_path):
     assert [int(row["rank"]) for row in rows] == list(range(1, 101))
     assert len({row["candidate_id"] for row in rows}) == 100
     assert all(row["reasoning"].strip() for row in rows)
+    assert len({row["reasoning"] for row in rows}) == 100
+    assert all(len(row["reasoning"]) >= CandidateRanker.MIN_REASONING_LENGTH for row in rows)
 
     scores = [float(row["score"]) for row in rows]
     assert all(scores[index] >= scores[index + 1] for index in range(len(scores) - 1))
@@ -117,6 +120,17 @@ def test_ranker_submission_output_meets_required_constraints(tmp_path):
 
     assert len(audit_rows) == 100
     assert list(audit_rows[0].keys()) == AUDIT_COLUMNS
+    assert result["duplicate_reasoning_count"] == 0
+
+    review_path = Path(audit_path).with_name("top-100-review.csv")
+    with review_path.open("r", encoding="utf-8", newline="") as handle:
+        review_rows = list(csv.DictReader(handle))
+
+    assert len(review_rows) == 100
+    assert list(review_rows[0].keys()) == REVIEW_COLUMNS
+    assert all(row["review_status"] == "pending" for row in review_rows)
+    assert all(row["reviewer_notes"] == "" for row in review_rows)
+    assert all(row["strongest_evidence"].strip() for row in review_rows[:10])
 
 
 def test_ranker_is_deterministic_and_prioritizes_top10_eligibility():
@@ -154,6 +168,7 @@ def test_ranker_is_deterministic_and_prioritizes_top10_eligibility():
     assert first_ids == second_ids
     assert all(candidate_id != "CAND_2000002" for candidate_id in first_ids[:10])
     assert "CAND_2000002" == first_ids[10]
+    assert all(row["reasoning"].strip() for row in first_run[:10])
 
 
 def test_ranker_excludes_hard_excluded_candidates_and_breaks_ties_deterministically():
@@ -184,3 +199,37 @@ def test_ranker_excludes_hard_excluded_candidates_and_breaks_ties_deterministica
         "CAND_3000002",
         "CAND_3000001",
     ]
+
+
+def test_ranker_flags_manual_review_candidates_from_soft_signals():
+    payloads = {
+        "CAND_4000001": {
+            "final_score": 88.0,
+            "direct_evidence": 4,
+            "notice_period_days": 120,
+            "interview_completion": 0.8,
+            "soft_flags": ["LONG_NOTICE_PERIOD: Notice period is 120 days"],
+            "top10_eligible": False,
+        },
+        "CAND_4000002": {
+            "final_score": 87.0,
+            "direct_evidence": 4,
+            "notice_period_days": 30,
+            "interview_completion": 0.8,
+            "top10_eligible": True,
+        },
+    }
+    candidates = [
+        _candidate(
+            candidate_id,
+            notice=payloads[candidate_id]["notice_period_days"],
+            interview_completion=payloads[candidate_id]["interview_completion"],
+        )
+        for candidate_id in payloads
+    ]
+    ranker = CandidateRanker(scorer=StubScorer(payloads), shortlist_size=2, audit_size=2)
+
+    result = ranker.process_stream(candidates)
+
+    assert result["duplicate_reasoning_count"] == 0
+    assert "CAND_4000001" in result["manual_review_candidates"]

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from src.reasoning import ReasoningGenerator
 from src.scorer import ScoreResult, Scorer
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,19 @@ AUDIT_COLUMNS = [
     "soft_flags",
     "top10_eligible",
     "evidence_summary",
+]
+REVIEW_COLUMNS = [
+    "rank",
+    "candidate_id",
+    "final_score",
+    "top10_eligible",
+    "reasoning",
+    "strongest_evidence",
+    "primary_gap",
+    "hard_flags",
+    "soft_flags",
+    "review_status",
+    "reviewer_notes",
 ]
 
 
@@ -84,6 +98,8 @@ class RankedCandidate:
     interview_completion: float
     context: Dict[str, Any] = field(default_factory=dict)
     reasoning: str = ""
+    strongest_evidence: str = ""
+    primary_gap: str = ""
     submission_score: float = 0.0
 
     @property
@@ -126,6 +142,21 @@ class RankedCandidate:
             "evidence_summary": json.dumps(self.score_result.evidence_summary, sort_keys=True),
         }
 
+    def to_review_row(self, rank: int) -> Dict[str, Any]:
+        return {
+            "rank": rank,
+            "candidate_id": self.candidate_id,
+            "final_score": f"{self.score_result.final_score:.4f}",
+            "top10_eligible": str(self.score_result.top10_eligible),
+            "reasoning": self.reasoning,
+            "strongest_evidence": self.strongest_evidence,
+            "primary_gap": self.primary_gap,
+            "hard_flags": " | ".join(self.score_result.hard_flags),
+            "soft_flags": " | ".join(self.score_result.soft_flags),
+            "review_status": "pending",
+            "reviewer_notes": "",
+        }
+
 
 @dataclass
 class RankingRunStats:
@@ -149,6 +180,7 @@ class CandidateRanker:
         "python",
         "production",
     )
+    MIN_REASONING_LENGTH = 80
 
     def __init__(
         self,
@@ -164,6 +196,8 @@ class CandidateRanker:
         self.audit_size = audit_size
         self.general_heap_size = max(general_heap_size, audit_size + 10)
         self.top10_pool_size = max(top10_pool_size, 10)
+        self.reasoning_generator = ReasoningGenerator()
+        self._last_review_rows: List[Dict[str, Any]] = []
 
     def process_stream(
         self,
@@ -197,12 +231,14 @@ class CandidateRanker:
         final_ranked = selected_top10 + remaining_ranked
         final_ranked = self._apply_submission_scores(final_ranked)
         self._ensure_reasoning(final_ranked[: max(self.shortlist_size, self.audit_size)])
+        quality_report = self._reasoning_quality_checks(final_ranked[: self.shortlist_size])
 
         submission_rows = [entry.to_submission_row(rank=index + 1) for index, entry in enumerate(final_ranked[: self.shortlist_size])]
         audit_rows = [entry.to_audit_row() for entry in final_ranked[: self.audit_size]]
+        review_rows = [entry.to_review_row(rank=index + 1) for index, entry in enumerate(final_ranked[: self.shortlist_size])]
+        self._last_review_rows = review_rows
 
         submitted_candidates = final_ranked[: self.shortlist_size]
-        audited_candidates = final_ranked[: self.audit_size]
 
         stats.submitted_rows = len(submission_rows)
         stats.audit_rows = len(audit_rows)
@@ -216,8 +252,12 @@ class CandidateRanker:
         return {
             "submission_rows": submission_rows,
             "audit_rows": audit_rows,
+            "review_rows": review_rows,
             "top_ranked_entries": final_ranked[: self.audit_size],
             "stats": stats,
+            "duplicate_reasoning_count": quality_report["duplicate_reasoning_count"],
+            "manual_review_candidates": quality_report["manual_review_candidates"],
+            "reasoning_quality_issues": quality_report["issues"],
         }
 
     def select_top_k(self, candidates: Sequence[Dict[str, Any]], k: int = 100) -> List[Dict[str, Any]]:
@@ -231,6 +271,9 @@ class CandidateRanker:
 
     def write_audit_csv(self, audit_rows: Sequence[Dict[str, Any]], output_path: str) -> None:
         self._write_csv(output_path, AUDIT_COLUMNS, audit_rows)
+        review_path = Path(output_path).with_name("top-100-review.csv")
+        if self._last_review_rows:
+            self._write_csv(str(review_path), REVIEW_COLUMNS, self._last_review_rows)
 
     def _write_csv(self, output_path: str, headers: Sequence[str], rows: Sequence[Dict[str, Any]]) -> None:
         path = Path(output_path)
@@ -291,6 +334,8 @@ class CandidateRanker:
             interview_completion=_safe_float(candidate.get("interview_completion"), 0.0),
             context=dict(candidate.get("context", {})),
             reasoning=_clean_text(candidate.get("reasoning")) or "No reasoning provided.",
+            strongest_evidence=_clean_text(candidate.get("strongest_evidence")),
+            primary_gap=_clean_text(candidate.get("primary_gap")),
             submission_score=score_value,
         )
 
@@ -375,83 +420,111 @@ class CandidateRanker:
         score_result: ScoreResult,
         direct_career_evidence: int,
         notice_period_days: int,
-    ) -> str:
-        profile = candidate.get("profile") or {}
-        signals = candidate.get("redrob_signals") or {}
-        career_history = candidate.get("career_history") or []
-        strengths = self._strength_sentences(career_history)
-        strength_text = strengths[0] if strengths else self._fallback_strength(profile, score_result, direct_career_evidence)
-        signal_text = self._practical_signal(profile, signals, score_result, notice_period_days)
-        return f"Strength: {strength_text}. Practical signal: {signal_text}."
+    ) -> Dict[str, Any]:
+        return self.reasoning_generator.generate_bundle(
+            candidate=candidate,
+            score_result=score_result,
+            direct_career_evidence=direct_career_evidence,
+            notice_period_days=notice_period_days,
+        )
 
     def _ensure_reasoning(self, entries: Sequence[RankedCandidate]) -> None:
+        used_reasoning: Dict[str, int] = {}
         for entry in entries:
-            if entry.reasoning:
-                continue
-            entry.reasoning = self._build_reasoning(
-                entry.context,
-                entry.score_result,
-                entry.direct_career_evidence,
-                entry.notice_period_days,
+            if not entry.reasoning:
+                bundle = self._build_reasoning(
+                    entry.context,
+                    entry.score_result,
+                    entry.direct_career_evidence,
+                    entry.notice_period_days,
+                )
+                entry.reasoning = bundle["reasoning"]
+                entry.strongest_evidence = bundle["strongest_evidence"]
+                entry.primary_gap = bundle["primary_gap"]
+            entry.reasoning = self._dedupe_reasoning(entry, used_reasoning)
+
+    def _dedupe_reasoning(self, entry: RankedCandidate, used_reasoning: Dict[str, int]) -> str:
+        base_reasoning = _clean_text(entry.reasoning)
+        count = used_reasoning.get(base_reasoning, 0)
+        if count == 0:
+            used_reasoning[base_reasoning] = 1
+            return base_reasoning
+
+        suffix_parts: List[str] = []
+        if entry.strongest_evidence:
+            suffix_parts.append(entry.strongest_evidence)
+        if entry.primary_gap:
+            suffix_parts.append(f"Gap focus: {entry.primary_gap}")
+        else:
+            suffix_parts.append(
+                f"Logistics remain {entry.notice_period_days} days notice and top10={str(entry.top10_eligible).lower()}"
             )
+        suffix_parts.append(f"Candidate ref {entry.candidate_id}")
+        deduped = f"{base_reasoning} Distinguishing evidence: {'; '.join(suffix_parts)}."
+        used_reasoning[base_reasoning] = count + 1
+        used_reasoning[deduped] = 1
+        return deduped
 
-    def _strength_sentences(self, career_history: Sequence[Dict[str, Any]]) -> List[str]:
-        positive_terms = (
-            "retrieval",
-            "ranking",
-            "search",
-            "embedding",
-            "vector",
-            "recommendation",
-            "ndcg",
-            "mrr",
-            "map",
-            "deployed",
-            "production",
-        )
-        strengths: List[str] = []
-        for role in reversed(career_history):
-            company = _clean_text(role.get("company"))
-            title = _clean_text(role.get("title"))
-            for sentence in _split_sentences(role.get("description")):
-                lowered = sentence.lower()
-                if any(term in lowered for term in positive_terms):
-                    strengths.append(f"{title} at {company} {sentence[0].lower() + sentence[1:] if len(sentence) > 1 else sentence.lower()}")
-                    break
-        return strengths
+    def _reasoning_quality_checks(self, shortlisted_entries: Sequence[RankedCandidate]) -> Dict[str, Any]:
+        issues: List[str] = []
+        reasoning_counts: Dict[str, int] = {}
+        manual_review_candidates: List[str] = []
 
-    def _fallback_strength(
-        self,
-        profile: Dict[str, Any],
-        score_result: ScoreResult,
-        direct_career_evidence: int,
-    ) -> str:
-        current_title = _clean_text(profile.get("current_title")) or "current role"
-        location = _clean_text(profile.get("location")) or "the stated market"
-        if direct_career_evidence > 0:
-            return f"{current_title} shows direct production evidence across {direct_career_evidence} career-description signals"
-        if score_result.experience_quality >= score_result.role_trajectory:
-            return f"{current_title} shows stronger experience quality than trajectory noise in {location}"
-        return f"{current_title} still has enough adjacent technical evidence to remain competitive"
+        for index, entry in enumerate(shortlisted_entries, start=1):
+            reasoning = _clean_text(entry.reasoning)
+            reasoning_counts[reasoning] = reasoning_counts.get(reasoning, 0) + 1
 
-    def _practical_signal(
-        self,
-        profile: Dict[str, Any],
-        signals: Dict[str, Any],
-        score_result: ScoreResult,
-        notice_period_days: int,
-    ) -> str:
-        location = _clean_text(profile.get("location")) or _clean_text(profile.get("country")) or "unknown location"
-        days_since_active = score_result.evidence_summary.get("logistics", {}).get("days_since_active")
-        open_to_work = bool(signals.get("open_to_work_flag", False))
-        if score_result.soft_flags:
-            first_flag = _clean_text(score_result.soft_flags[0]).split(":", 1)[-1].strip()
-            return f"{first_flag}; location is {location} and notice is {notice_period_days} days"
-        if open_to_work and isinstance(days_since_active, int):
-            return f"active {days_since_active} days ago, open to work, and notice is {notice_period_days} days"
-        if isinstance(days_since_active, int):
-            return f"active {days_since_active} days ago with interview completion {signals.get('interview_completion_rate', '0')}"
-        return f"location is {location} and trust multiplier is {score_result.trust_multiplier:.2f}"
+            if not reasoning:
+                issues.append(f"{entry.candidate_id}: empty reasoning")
+            if len(reasoning) < self.MIN_REASONING_LENGTH:
+                issues.append(f"{entry.candidate_id}: reasoning too short")
+            if entry.score_result.hard_excluded:
+                issues.append(f"{entry.candidate_id}: hard-excluded candidate reached shortlist")
+            if index <= 10 and not entry.strongest_evidence:
+                issues.append(f"{entry.candidate_id}: top-10 reasoning missing description-backed evidence")
+            if self._has_unsupported_claim(entry):
+                issues.append(f"{entry.candidate_id}: unsupported evidence claim detected")
+            if entry.score_result.soft_flags or entry.primary_gap:
+                manual_review_candidates.append(entry.candidate_id)
+
+        duplicate_count = sum(count - 1 for count in reasoning_counts.values() if count > 1)
+        if duplicate_count:
+            issues.append(f"duplicate_reasoning={duplicate_count}")
+
+        return {
+            "issues": issues,
+            "duplicate_reasoning_count": duplicate_count,
+            "manual_review_candidates": manual_review_candidates,
+        }
+
+    def _has_unsupported_claim(self, entry: RankedCandidate) -> bool:
+        reasoning = _clean_text(entry.reasoning).lower()
+        signals = (entry.context or {}).get("redrob_signals") or {}
+        profile = (entry.context or {}).get("profile") or {}
+        logistics = entry.score_result.evidence_summary.get("logistics", {})
+        direct = entry.score_result.evidence_summary.get("direct_evidence", {})
+
+        if "willing to relocate" in reasoning and not (
+            bool(logistics.get("willing_to_relocate")) or bool(signals.get("willing_to_relocate"))
+        ):
+            return True
+        if "product-side career context" in reasoning:
+            product_ratio = _safe_float(
+                entry.score_result.evidence_summary.get("career_context", {}).get("product_company_ratio"),
+                0.0,
+            )
+            if product_ratio <= 0.0:
+                return True
+        if "production" in reasoning and _safe_int(direct.get("production"), 0) == 0:
+            return True
+        if "ranking-evaluation evidence" in reasoning and _safe_int(direct.get("evaluation"), 0) == 0:
+            strongest = _clean_text(entry.strongest_evidence).lower()
+            if not any(term in strongest for term in ("ndcg", "mrr", "map", "a/b", "ab test", "offline experimentation")):
+                return True
+        country = _clean_text(profile.get("country")).lower()
+        if "international profile" in reasoning and country in {"", "india"}:
+            return True
+        return False
 
     def _candidate_number(self, candidate_id: str) -> int:
         try:
