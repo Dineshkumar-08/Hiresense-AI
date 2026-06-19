@@ -57,6 +57,8 @@ outputs/*
 
 # Testing
 .pytest_cache/
+.tmp_pytest_base/
+.tmp_pytest_run/
 .coverage
 htmlcov/
 
