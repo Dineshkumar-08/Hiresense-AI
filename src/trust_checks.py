@@ -113,17 +113,24 @@ class TrustChecker:
         "search",
     )
 
-    def __init__(self, evaluation_date: str = DEFAULT_EVALUATION_DATE):
+    def __init__(self, evaluation_date: str = DEFAULT_EVALUATION_DATE, extractor: Optional[FeatureExtractor] = None):
         self.evaluation_date = date.fromisoformat(evaluation_date)
-        self.extractor = FeatureExtractor(evaluation_date=evaluation_date)
+        self.extractor = extractor or FeatureExtractor(evaluation_date=evaluation_date)
         self.term_groups = self.extractor.term_groups
 
     def assess(self, candidate: Dict[str, Any]) -> TrustAssessment:
         extracted = self.extractor.extract(candidate)
+        return self.assess_extracted(candidate, extracted)
+
+    def assess_extracted(
+        self,
+        candidate: Dict[str, Any],
+        extracted: Dict[str, Any],
+    ) -> TrustAssessment:
         derived = extracted.get("derived_features", {})
         profile = candidate.get("profile") or {}
         signals = candidate.get("redrob_signals") or {}
-        career_history = candidate.get("career_history") or []
+        career_history = extracted.get("career_history_prepared") or []
         skills = candidate.get("skills") or []
 
         hard_flags: List[str] = []
@@ -439,13 +446,23 @@ class TrustChecker:
         hard_issues: List[Dict[str, str]] = []
 
         for index, role in enumerate(career_history):
-            start_date, start_error = _parse_iso_date(role.get("start_date"))
-            end_raw = role.get("end_date")
-            is_current = _safe_bool(role.get("is_current"), False)
-            if end_raw in (None, "") and is_current:
-                end_date, end_error = self.evaluation_date, None
+            start_date = role.get("parsed_start_date")
+            end_date = role.get("parsed_end_date")
+            if start_date is not None or end_date is not None:
+                start_error = None if start_date is not None else "invalid_format"
+                if role.get("is_current") and role.get("end_date") in (None, ""):
+                    end_error = None
+                    end_date = self.evaluation_date
+                else:
+                    end_error = None if end_date is not None else "invalid_format"
             else:
-                end_date, end_error = _parse_iso_date(end_raw)
+                start_date, start_error = _parse_iso_date(role.get("start_date"))
+                end_raw = role.get("end_date")
+                is_current = _safe_bool(role.get("is_current"), False)
+                if end_raw in (None, "") and is_current:
+                    end_date, end_error = self.evaluation_date, None
+                else:
+                    end_date, end_error = _parse_iso_date(end_raw)
 
             if start_error or end_error:
                 invalid_date_entries.append(index)
@@ -565,28 +582,8 @@ class TrustChecker:
             for role in career_history
         )
         derived = extracted.get("derived_features", {})
-        career_ai_evidence = sum(
-            int(derived.get(key, 0) or 0)
-            for key in (
-                "retrieval_career_description_evidence",
-                "ranking_career_description_evidence",
-                "vector_db_career_description_evidence",
-                "evaluation_career_description_evidence",
-                "fine_tuning_career_description_evidence",
-                "python_career_description_evidence",
-            )
-        )
-        skill_ai_evidence = sum(
-            int(derived.get(key, 0) or 0)
-            for key in (
-                "retrieval_skills_evidence",
-                "ranking_skills_evidence",
-                "vector_db_skills_evidence",
-                "evaluation_skills_evidence",
-                "fine_tuning_skills_evidence",
-                "python_skills_evidence",
-            )
-        )
+        career_ai_evidence = int(derived.get("career_ai_evidence_total", 0) or 0)
+        skill_ai_evidence = int(derived.get("skill_ai_evidence_total", 0) or 0)
         hard_exclude = current_nontechnical and all_titles_nontechnical and career_ai_evidence == 0 and skill_ai_evidence > 0
         explanation = (
             "Current title and all historical titles are nontechnical, career descriptions show no technical "
@@ -635,26 +632,8 @@ class TrustChecker:
 
     def _strong_ai_skills_without_career_evidence(self, extracted: Dict[str, Any]) -> bool:
         derived = extracted.get("derived_features", {})
-        skill_signal = sum(
-            int(derived.get(key, 0) or 0)
-            for key in (
-                "retrieval_skills_evidence",
-                "ranking_skills_evidence",
-                "vector_db_skills_evidence",
-                "evaluation_skills_evidence",
-                "fine_tuning_skills_evidence",
-            )
-        )
-        desc_signal = sum(
-            int(derived.get(key, 0) or 0)
-            for key in (
-                "retrieval_career_description_evidence",
-                "ranking_career_description_evidence",
-                "vector_db_career_description_evidence",
-                "evaluation_career_description_evidence",
-                "fine_tuning_career_description_evidence",
-            )
-        )
+        skill_signal = int(derived.get("skill_ai_evidence_total", 0) or 0) - int(derived.get("python_skills_evidence", 0) or 0)
+        desc_signal = int(derived.get("career_ai_evidence_total", 0) or 0) - int(derived.get("python_career_description_evidence", 0) or 0)
         return skill_signal >= 4 and desc_signal == 0
 
     def _consulting_only_without_product_ownership(
@@ -669,8 +648,7 @@ class TrustChecker:
         consulting_ratio = float(derived.get("consulting_company_ratio") or 0.0)
         if consulting_ratio < 0.95:
             return False
-        descriptions = " ".join(_clean_text(role.get("description")) for role in career_history)
-        return not _contains_any(descriptions, self.PRODUCT_OWNERSHIP_TERMS)
+        return int(derived.get("ownership_evidence_present", 0) or 0) == 0
 
     def _cv_only_profile(self, extracted: Dict[str, Any]) -> bool:
         derived = extracted.get("derived_features", {})

@@ -111,14 +111,12 @@ class Scorer:
     ):
         self.evaluation_date = evaluation_date
         self.extractor = feature_extractor or FeatureExtractor(evaluation_date=evaluation_date)
-        self.trust_checker = trust_checker or TrustChecker(evaluation_date=evaluation_date)
+        self.trust_checker = trust_checker or TrustChecker(evaluation_date=evaluation_date, extractor=self.extractor)
 
     def score_candidate(self, candidate: Dict[str, Any]) -> ScoreResult:
-        features = {
-            "candidate_id": _clean_text(candidate.get("candidate_id")) or "UNKNOWN",
-            **self.extractor.extract_scoring_features(candidate),
-        }
-        trust_assessment = self.trust_checker.assess(candidate)
+        extracted = self.extractor.extract(candidate)
+        features = self.extractor.extract_scoring_features_from_extracted(extracted, candidate)
+        trust_assessment = self.trust_checker.assess_extracted(candidate, extracted)
         return self.compute_result(
             payload=features,
             trust_assessment=trust_assessment,
@@ -291,7 +289,7 @@ class Scorer:
         return round(min(25.0, product_score + years_score + hands_on_score + ml_score), 4)
 
     def _role_trajectory(self, features: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -> float:
-        titles = self._recent_titles(candidate)
+        titles = list(features.get("recent_titles") or self._recent_titles(candidate))
         title_text = " ".join(titles[-2:]).lower() if titles else ""
         retrieval_desc = (_safe_int(features.get("retrieval_career_description_present"), 0) or 0) == 1
         ranking_desc = (_safe_int(features.get("ranking_career_description_present"), 0) or 0) == 1
@@ -362,6 +360,8 @@ class Scorer:
         profile_completeness = _safe_float(features.get("profile_completeness"), 0.0)
         open_to_work = (_safe_int(features.get("open_to_work_status"), None) == 1) or (_safe_float(features.get("open_to_work"), 0.0) >= 1.0)
         avg_response_time = self._response_time_hours(candidate)
+        if avg_response_time is None:
+            avg_response_time = _safe_float(features.get("avg_response_time_hours"), None)
 
         open_to_work_score = 2.0 if open_to_work else 0.0
         if response_rate >= 0.60:
@@ -447,6 +447,8 @@ class Scorer:
 
         product_ratio = _safe_float(features.get("product_company_ratio"), 0.0)
         ownership_evidence = self._has_ownership_evidence(candidate)
+        if not ownership_evidence:
+            ownership_evidence = (_safe_int(features.get("ownership_evidence_present"), 0) or 0) == 1
         if product_ratio < 0.15 and not ownership_evidence:
             return False
         if product_ratio < 0.25 and not self._current_industry_is_product(candidate):
@@ -471,7 +473,7 @@ class Scorer:
         if direct["ranking"] == 0 and direct["evaluation"] == 0:
             return False
 
-        if not self._current_role_is_directly_aligned(candidate):
+        if not self._current_role_is_directly_aligned(candidate, features):
             return False
 
         if self._is_research_only(candidate, features):
@@ -506,6 +508,8 @@ class Scorer:
         top10_eligible: bool,
     ) -> Dict[str, Any]:
         ownership_evidence = self._has_ownership_evidence(candidate)
+        if not ownership_evidence:
+            ownership_evidence = (_safe_int(features.get("ownership_evidence_present"), 0) or 0) == 1
         return {
             "evaluation_date": self.evaluation_date,
             "direct_evidence": {
@@ -535,7 +539,7 @@ class Scorer:
                 "willing_to_relocate": bool(features.get("willing_to_relocate")),
             },
             "calibration": {
-                "current_role_aligned": self._current_role_is_directly_aligned(candidate),
+                "current_role_aligned": self._current_role_is_directly_aligned(candidate, features),
             },
             "trust": {
                 "trust_multiplier": trust.trust_multiplier,
@@ -606,6 +610,9 @@ class Scorer:
         )
 
     def _is_research_only(self, candidate: Optional[Dict[str, Any]], features: Dict[str, Any]) -> bool:
+        cached = _safe_int(features.get("research_only_career"), None)
+        if cached is not None:
+            return cached == 1
         if not candidate:
             return False
         descriptions = " ".join(
@@ -625,7 +632,11 @@ class Scorer:
             "production": _safe_int(features.get("production_deployment_evidence"), 0) or 0,
         }
 
-    def _current_role_is_directly_aligned(self, candidate: Optional[Dict[str, Any]]) -> bool:
+    def _current_role_is_directly_aligned(
+        self,
+        candidate: Optional[Dict[str, Any]],
+        features: Optional[Dict[str, Any]] = None,
+    ) -> bool:
         if not candidate:
             return False
         role = self._current_role(candidate)

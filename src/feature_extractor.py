@@ -10,6 +10,23 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.jd_profile import DEFAULT_EVALUATION_DATE, build_structured_jd_profile
 
+NON_ALNUM_RE = re.compile(r"[^a-z0-9\+]+")
+SCALE_METRIC_TERMS = (
+    "10m",
+    "1m",
+    "100k",
+    "millions",
+    "latency",
+    "throughput",
+    "ctr",
+    "engagement metrics",
+    "queries",
+    "requests",
+    "users",
+    "documents",
+    "candidates",
+)
+
 
 def _clean_text(value: Any) -> str:
     if value is None:
@@ -62,19 +79,25 @@ def _parse_date(value: Any) -> Optional[date]:
         return None
 
 
-def _normalize_text(text: str) -> str:
+def _normalize_text(text: Any) -> str:
     cleaned = _clean_text(text).lower()
-    normalized = re.sub(r"[^a-z0-9\+]+", " ", cleaned)
+    normalized = NON_ALNUM_RE.sub(" ", cleaned)
     return f" {normalized} "
 
 
-def _contains_term(text: str, terms: Sequence[str]) -> int:
-    normalized_text = _normalize_text(text)
-    return sum(1 for term in terms if f" {term.lower()} " in normalized_text)
+def _compile_terms(terms: Sequence[str]) -> Tuple[str, ...]:
+    compiled = {f" {' '.join(_clean_text(term).lower().split())} " for term in terms if _clean_text(term)}
+    return tuple(sorted(compiled))
 
 
-def _contains_any(text: str, terms: Sequence[str]) -> bool:
-    return _contains_term(text, terms) > 0
+def _count_terms(normalized_text: str, normalized_terms: Sequence[str]) -> int:
+    if not normalized_text or normalized_text == " ":
+        return 0
+    return sum(1 for term in normalized_terms if term in normalized_text)
+
+
+def _contains_any_normalized(normalized_text: str, normalized_terms: Sequence[str]) -> bool:
+    return _count_terms(normalized_text, normalized_terms) > 0
 
 
 class FeatureExtractor:
@@ -89,6 +112,15 @@ class FeatureExtractor:
         "education",
     )
 
+    EVIDENCE_FAMILY_GROUPS = {
+        "retrieval": ("retrieval_embeddings",),
+        "ranking": ("ranking_recommendation",),
+        "vector_db": ("vector_db_hybrid_search",),
+        "evaluation": ("evaluation",),
+        "fine_tuning": ("fine_tuning",),
+        "python": ("python_engineering",),
+    }
+
     def __init__(
         self,
         jd_profile: Optional[Dict[str, Any]] = None,
@@ -100,6 +132,35 @@ class FeatureExtractor:
         ) or date.fromisoformat(DEFAULT_EVALUATION_DATE)
         self.term_groups = self.jd_profile.get("term_groups", {})
         self.location_tiers = self.jd_profile.get("location_tiers", {})
+        self.compiled_term_groups = {
+            name: _compile_terms(terms)
+            for name, terms in self.term_groups.items()
+        }
+        self.compiled_evidence_families = {
+            feature_name: self._grouped_terms(*group_names)
+            for feature_name, group_names in self.EVIDENCE_FAMILY_GROUPS.items()
+        }
+        self.compiled_production_terms = self.compiled_term_groups.get("production_scale", ())
+        self.compiled_scale_metric_terms = _compile_terms(SCALE_METRIC_TERMS)
+        self.compiled_technical_role_blockers = _compile_terms(
+            ["director", "vp", "vice president", "head", "manager", "principal architect"]
+        )
+        self.compiled_technical_role_support = _compile_terms(["python", "built", "deployed", "implemented"])
+        self.compiled_product_industry_terms = _compile_terms(
+            ["software", "saas", "ai/ml", "fintech", "e-commerce", "marketplace", "hr-tech", "product"]
+        )
+        self.compiled_research_only_terms = _compile_terms(
+            ["published", "publication", "paper", "papers", "icml", "neurips", "emnlp", "acl", "phd", "research lab", "academic"]
+        )
+        self.compiled_ownership_terms = _compile_terms(
+            ["owned", "ownership", "shipped", "launched", "built end-to-end", "built and deployed", "drove", "led", "roadmap", "product", "production"]
+        )
+
+    def _grouped_terms(self, *names: str) -> Tuple[str, ...]:
+        terms = []
+        for name in names:
+            terms.extend(self.compiled_term_groups.get(name, ()))
+        return tuple(dict.fromkeys(terms))
 
     def extract(self, candidate: Dict[str, Any]) -> Dict[str, Any]:
         profile = candidate.get("profile") or {}
@@ -109,21 +170,50 @@ class FeatureExtractor:
         certification_entries = _ensure_list(candidate.get("certifications"))
         signals = candidate.get("redrob_signals") or {}
 
-        career_titles = [
-            _clean_text(item.get("title"))
-            for item in career_history
-            if _clean_text(item.get("title"))
-        ]
-        career_descriptions = [
-            _clean_text(item.get("description"))
-            for item in career_history
-            if _clean_text(item.get("description"))
-        ]
-        companies = [
-            _clean_text(item.get("company"))
-            for item in career_history
-            if _clean_text(item.get("company"))
-        ]
+        career_history_prepared: List[Dict[str, Any]] = []
+        career_titles: List[str] = []
+        career_descriptions: List[str] = []
+        companies: List[str] = []
+
+        for item in career_history:
+            title = _clean_text(item.get("title"))
+            description = _clean_text(item.get("description"))
+            company = _clean_text(item.get("company"))
+            industry = _clean_text(item.get("industry"))
+            start_date = _parse_date(item.get("start_date"))
+            end_raw = item.get("end_date")
+            is_current = _safe_bool(item.get("is_current"), False)
+            end_date = self.evaluation_date if is_current and end_raw in (None, "") else _parse_date(end_raw)
+            duration_months = _safe_int(item.get("duration_months"), 0) or 0
+
+            normalized_title = _normalize_text(title)
+            normalized_description = _normalize_text(description)
+            normalized_combined = f"{normalized_title}{normalized_description}"
+
+            prepared_role = {
+                "title": title,
+                "description": description,
+                "company": company,
+                "industry": industry,
+                "duration_months": duration_months,
+                "start_date": item.get("start_date"),
+                "end_date": item.get("end_date"),
+                "is_current": is_current,
+                "parsed_start_date": start_date,
+                "parsed_end_date": end_date,
+                "normalized_title": normalized_title,
+                "normalized_description": normalized_description,
+                "normalized_combined": normalized_combined,
+            }
+            career_history_prepared.append(prepared_role)
+
+            if title:
+                career_titles.append(title)
+            if description:
+                career_descriptions.append(description)
+            if company:
+                companies.append(company)
+
         skills = [
             _clean_text(item.get("name"))
             for item in skill_entries
@@ -165,6 +255,10 @@ class FeatureExtractor:
             "career_descriptions": "\n".join(career_descriptions),
             "certifications": "\n".join(certifications),
             "education": "\n".join(education),
+        }
+        normalized_source_texts = {
+            key: _normalize_text(value)
+            for key, value in source_texts.items()
         }
 
         redrob_signal_fields = {
@@ -213,13 +307,16 @@ class FeatureExtractor:
             "certifications": certifications,
             "education": education,
             "source_texts": source_texts,
+            "normalized_source_texts": normalized_source_texts,
             "redrob_signals": redrob_signals,
+            "career_history_prepared": career_history_prepared,
         }
         extracted["derived_features"] = self._derive_features(
             candidate=candidate,
             extracted=extracted,
-            career_history=career_history,
+            career_history=career_history_prepared,
             skill_entries=skill_entries,
+            education_entries=education_entries,
             signals=redrob_signals,
         )
         return extracted
@@ -230,33 +327,42 @@ class FeatureExtractor:
         extracted: Dict[str, Any],
         career_history: Sequence[Dict[str, Any]],
         skill_entries: Sequence[Dict[str, Any]],
+        education_entries: Sequence[Dict[str, Any]],
         signals: Dict[str, Any],
     ) -> Dict[str, Any]:
         source_texts = extracted["source_texts"]
+        normalized_source_texts = extracted["normalized_source_texts"]
         location = extracted.get("location", "")
         country = extracted.get("country", "")
 
         career_history_sorted = sorted(
             career_history,
             key=lambda item: (
-                _parse_date(item.get("start_date")) or date.min,
-                _safe_int(item.get("duration_months"), 0) or 0,
+                item.get("parsed_start_date") or date.min,
+                item.get("duration_months", 0),
             ),
         )
-        total_career_months = sum(_safe_int(item.get("duration_months"), 0) or 0 for item in career_history_sorted)
+        total_career_months = sum(item.get("duration_months", 0) for item in career_history_sorted)
         ml_months = 0
         product_months = 0
         consulting_months = 0
         cv_months = 0
         ml_role_scores: List[int] = []
 
+        production_evidence = 0
+        scale_metrics_evidence = 0
+        ownership_evidence_present = False
+        research_only_signal = False
+
         for role in career_history_sorted:
-            months = _safe_int(role.get("duration_months"), 0) or 0
-            title = _clean_text(role.get("title"))
-            description = _clean_text(role.get("description"))
-            company = _clean_text(role.get("company"))
-            industry = _clean_text(role.get("industry"))
-            role_signal = self._role_ml_signal(title, description)
+            months = role.get("duration_months", 0)
+            normalized_title = role.get("normalized_title", "")
+            normalized_description = role.get("normalized_description", "")
+            normalized_combined = role.get("normalized_combined", "")
+            company = role.get("company", "")
+            industry = role.get("industry", "")
+
+            role_signal = self._role_ml_signal(normalized_title, normalized_combined)
             ml_role_scores.append(role_signal)
 
             if role_signal > 0:
@@ -265,12 +371,24 @@ class FeatureExtractor:
                 product_months += months
             if self._is_consulting_company(company, industry):
                 consulting_months += months
-            if self._is_cv_speech_robotics_dominant(title, description):
+            if self._is_cv_speech_robotics_dominant(normalized_combined):
                 cv_months += months
 
+            production_evidence += _count_terms(normalized_description, self.compiled_production_terms)
+            scale_metrics_evidence += self._scale_metrics_hits(normalized_description)
+            ownership_evidence_present = ownership_evidence_present or _contains_any_normalized(
+                normalized_description, self.compiled_ownership_terms
+            )
+            research_only_signal = research_only_signal or _contains_any_normalized(
+                normalized_description, self.compiled_research_only_terms
+            )
+
         recent_role = career_history_sorted[-1] if career_history_sorted else {}
-        recent_title = _clean_text(recent_role.get("title")) or extracted.get("profile_title", "")
-        recent_description = _clean_text(recent_role.get("description"))
+        recent_title = recent_role.get("title") or extracted.get("profile_title", "")
+        recent_description = recent_role.get("description", "")
+        recent_normalized_title = recent_role.get("normalized_title", "")
+        recent_normalized_description = recent_role.get("normalized_description", "")
+        recent_normalized_combined = recent_role.get("normalized_combined", "")
 
         location_tier_key, location_tier = self._normalize_location_tier(
             location=location,
@@ -285,12 +403,48 @@ class FeatureExtractor:
             if _safe_bool(signals.get(key), False)
         )
 
-        evidence_features = self._evidence_features(source_texts, career_history_sorted, skill_entries)
+        evidence_features = self._evidence_features(
+            normalized_source_texts=normalized_source_texts,
+            production_evidence=production_evidence,
+            scale_metrics_evidence=scale_metrics_evidence,
+        )
         trajectory_score, trajectory_label = self._career_trajectory(ml_role_scores)
-        recent_ai_pivot = self._recent_ai_pivot(career_history_sorted)
+        recent_ai_pivot = self._recent_ai_pivot(career_history_sorted, ml_role_scores)
 
         technical_months = max(ml_months + cv_months, 0)
         cv_dominance_ratio = (cv_months / technical_months) if technical_months else 0.0
+        skill_names_lower = {skill.lower() for skill in extracted.get("skills", [])}
+        jd_required = {skill.lower() for skill in self.jd_profile.get("required_skills", [])}
+        jd_preferred = {skill.lower() for skill in self.jd_profile.get("preferred_skills", [])}
+        assessment_scores = signals.get("skill_assessment_scores", {})
+        matching_scores = [
+            score
+            for skill_name, score in assessment_scores.items()
+            if skill_name.lower() in jd_required or skill_name.lower() in jd_preferred
+        ]
+
+        highest_tier = 4
+        for edu in education_entries:
+            tier_str = edu.get("tier", "unknown")
+            if tier_str == "tier_1":
+                highest_tier = min(highest_tier, 1)
+            elif tier_str == "tier_2":
+                highest_tier = min(highest_tier, 2)
+            elif tier_str == "tier_3":
+                highest_tier = min(highest_tier, 3)
+
+        required_overlap = skill_names_lower.intersection(jd_required)
+        preferred_overlap = skill_names_lower.intersection(jd_preferred)
+        profile = candidate.get("profile", {})
+        candidate_years = profile.get("years_of_experience", 0.0) or 0.0
+        target_min = self.jd_profile.get("min_experience_years", 0)
+        target_max = self.jd_profile.get("max_experience_years", 50)
+        retrieval_desc_present = evidence_features["retrieval_career_description_present"] == 1
+        ranking_desc_present = evidence_features["ranking_career_description_present"] == 1
+        vector_desc_present = evidence_features["vector_db_career_description_present"] == 1
+        current_role_direct_alignment = (
+            retrieval_desc_present or ranking_desc_present or vector_desc_present
+        ) and self._current_role_direct_alignment(recent_normalized_combined)
 
         derived = {
             **evidence_features,
@@ -298,7 +452,7 @@ class FeatureExtractor:
             "applied_ml_career_ratio": (ml_months / total_career_months) if total_career_months else 0.0,
             "product_company_ratio": (product_months / total_career_months) if total_career_months else 0.0,
             "consulting_company_ratio": (consulting_months / total_career_months) if total_career_months else 0.0,
-            "current_hands_on_technical_role": 1 if self._is_hands_on_technical_role(recent_title, recent_description) else 0,
+            "current_hands_on_technical_role": 1 if self._is_hands_on_technical_role(recent_normalized_title, recent_normalized_description) else 0,
             "career_trajectory_score": trajectory_score,
             "career_trajectory_label": trajectory_label,
             "cv_speech_robotics_dominance": cv_dominance_ratio,
@@ -310,75 +464,89 @@ class FeatureExtractor:
             "days_since_active": days_since_active,
             "open_to_work_status": _safe_bool(signals.get("open_to_work_flag"), False),
             "response_rate": _safe_float(signals.get("recruiter_response_rate"), None),
+            "avg_response_time_hours": _safe_float(signals.get("avg_response_time_hours"), None),
             "interview_completion": _safe_float(signals.get("interview_completion_rate"), None),
             "offer_acceptance": _safe_float(signals.get("offer_acceptance_rate"), None),
             "profile_completeness": _safe_float(signals.get("profile_completeness_score"), None),
             "verification_count": verification_count,
             "github_score": self._github_score(signals.get("github_activity_score")),
+            "career_ai_evidence_total": sum(
+                evidence_features[key]
+                for key in (
+                    "retrieval_career_description_evidence",
+                    "ranking_career_description_evidence",
+                    "vector_db_career_description_evidence",
+                    "evaluation_career_description_evidence",
+                    "fine_tuning_career_description_evidence",
+                    "python_career_description_evidence",
+                )
+            ),
+            "skill_ai_evidence_total": sum(
+                evidence_features[key]
+                for key in (
+                    "retrieval_skills_evidence",
+                    "ranking_skills_evidence",
+                    "vector_db_skills_evidence",
+                    "evaluation_skills_evidence",
+                    "fine_tuning_skills_evidence",
+                    "python_skills_evidence",
+                )
+            ),
+            "ownership_evidence_present": 1 if ownership_evidence_present else 0,
+            "research_only_career": 1 if (research_only_signal and production_evidence == 0) else 0,
+            "current_role_direct_alignment": 1 if current_role_direct_alignment else 0,
+            "recent_titles": list(extracted.get("career_titles", [])),
+            "recent_role_title": recent_title,
+            "recent_role_description": recent_description,
+            "required_skills_match_ratio": len(required_overlap) / len(jd_required) if jd_required else 1.0,
+            "preferred_skills_match_ratio": len(preferred_overlap) / len(jd_preferred) if jd_preferred else 1.0,
+            "avg_relevant_assessment_score": sum(matching_scores) / len(matching_scores) if matching_scores else 0.0,
+            "education_tier": highest_tier,
+            "exp_years": candidate_years,
+            "exp_deficit": max(0.0, target_min - candidate_years),
+            "exp_surplus": max(0.0, candidate_years - target_max),
         }
         return derived
 
     def _evidence_features(
         self,
-        source_texts: Dict[str, str],
-        career_history: Sequence[Dict[str, Any]],
-        skill_entries: Sequence[Dict[str, Any]],
+        *,
+        normalized_source_texts: Dict[str, str],
+        production_evidence: int,
+        scale_metrics_evidence: int,
     ) -> Dict[str, Any]:
-        desc_text = source_texts["career_descriptions"]
-        skill_text = source_texts["skills_list"]
-        production_terms = self.term_groups.get("production_scale", [])
+        desc_text = normalized_source_texts["career_descriptions"]
+        skill_text = normalized_source_texts["skills_list"]
 
-        def grouped_terms(*names: str) -> List[str]:
-            terms: List[str] = []
-            for name in names:
-                terms.extend(self.term_groups.get(name, []))
-            return terms
-
-        families = {
-            "retrieval": grouped_terms("retrieval_embeddings"),
-            "ranking": grouped_terms("ranking_recommendation"),
-            "vector_db": grouped_terms("vector_db_hybrid_search"),
-            "evaluation": grouped_terms("evaluation"),
-            "fine_tuning": grouped_terms("fine_tuning"),
-            "python": grouped_terms("python_engineering"),
-        }
         features: Dict[str, Any] = {}
-        for feature_name, terms in families.items():
-            desc_hits = _contains_term(desc_text, terms)
-            skill_hits = _contains_term(skill_text, terms)
+        for feature_name, normalized_terms in self.compiled_evidence_families.items():
+            desc_hits = _count_terms(desc_text, normalized_terms)
+            skill_hits = _count_terms(skill_text, normalized_terms)
             features[f"{feature_name}_career_description_evidence"] = desc_hits
             features[f"{feature_name}_skills_evidence"] = skill_hits
             features[f"{feature_name}_career_description_present"] = 1 if desc_hits else 0
             features[f"{feature_name}_skills_present"] = 1 if skill_hits else 0
 
-        production_evidence = 0
-        scale_metrics_evidence = 0
-        for role in career_history:
-            description = _clean_text(role.get("description"))
-            production_evidence += _contains_term(description, production_terms)
-            scale_metrics_evidence += self._scale_metrics_hits(description)
-
         features["production_deployment_evidence"] = production_evidence
         features["scale_metrics_evidence"] = scale_metrics_evidence
         return features
 
-    def _role_ml_signal(self, title: str, description: str) -> int:
-        combined = f"{title}\n{description}"
-        strong_ai_titles = self.term_groups.get("strong_ai_titles", [])
-        adjacent_titles = self.term_groups.get("adjacent_technical_titles", [])
-        nontechnical_titles = self.term_groups.get("nontechnical_titles", [])
+    def _role_ml_signal(self, normalized_title: str, normalized_combined: str) -> int:
+        strong_ai_titles = self.compiled_term_groups.get("strong_ai_titles", ())
+        adjacent_titles = self.compiled_term_groups.get("adjacent_technical_titles", ())
+        nontechnical_titles = self.compiled_term_groups.get("nontechnical_titles", ())
         ml_terms = (
-            self.term_groups.get("retrieval_embeddings", [])
-            + self.term_groups.get("ranking_recommendation", [])
-            + self.term_groups.get("fine_tuning", [])
+            self.compiled_term_groups.get("retrieval_embeddings", ())
+            + self.compiled_term_groups.get("ranking_recommendation", ())
+            + self.compiled_term_groups.get("fine_tuning", ())
         )
-        if _contains_any(title, strong_ai_titles):
+        if _contains_any_normalized(normalized_title, strong_ai_titles):
             return 3
-        if _contains_any(combined, ml_terms):
+        if _contains_any_normalized(normalized_combined, ml_terms):
             return 2
-        if _contains_any(title, adjacent_titles):
+        if _contains_any_normalized(normalized_title, adjacent_titles):
             return 1
-        if _contains_any(title, nontechnical_titles):
+        if _contains_any_normalized(normalized_title, nontechnical_titles):
             return -1
         return 0
 
@@ -396,38 +564,17 @@ class FeatureExtractor:
             return -1, "away_from_ml"
         return 0, "stable"
 
-    def _recent_ai_pivot(self, career_history: Sequence[Dict[str, Any]]) -> bool:
+    def _recent_ai_pivot(self, career_history: Sequence[Dict[str, Any]], ml_role_scores: Sequence[int]) -> bool:
         if not career_history:
             return False
         recent_role = career_history[-1]
-        recent_months = _safe_int(recent_role.get("duration_months"), 0) or 0
-        recent_ml = self._role_ml_signal(
-            _clean_text(recent_role.get("title")),
-            _clean_text(recent_role.get("description")),
-        ) > 0
-        prior_ml = any(
-            self._role_ml_signal(_clean_text(role.get("title")), _clean_text(role.get("description"))) > 0
-            for role in career_history[:-1]
-        )
+        recent_months = recent_role.get("duration_months", 0)
+        recent_ml = bool(ml_role_scores and ml_role_scores[-1] > 0)
+        prior_ml = any(score > 0 for score in ml_role_scores[:-1])
         return recent_ml and not prior_ml and 0 < recent_months <= 12
 
-    def _scale_metrics_hits(self, text: str) -> int:
-        terms = [
-            "10m",
-            "1m",
-            "100k",
-            "millions",
-            "latency",
-            "throughput",
-            "ctr",
-            "engagement metrics",
-            "queries",
-            "requests",
-            "users",
-            "documents",
-            "candidates",
-        ]
-        return _contains_term(text, terms)
+    def _scale_metrics_hits(self, normalized_text: str) -> int:
+        return _count_terms(normalized_text, self.compiled_scale_metric_terms)
 
     def _is_product_company(self, company: str, industry: str) -> bool:
         industry_norm = industry.lower()
@@ -452,8 +599,10 @@ class FeatureExtractor:
         }
         if industry_norm in product_industries:
             return True
-        text = f"{company} {industry}"
-        return _contains_any(text, self.term_groups.get("product_startup_experience", []))
+        return _contains_any_normalized(
+            _normalize_text(f"{company} {industry}"),
+            self.compiled_term_groups.get("product_startup_experience", ()),
+        )
 
     def _is_consulting_company(self, company: str, industry: str) -> bool:
         company_norm = company.lower()
@@ -461,21 +610,35 @@ class FeatureExtractor:
         consulting_terms = self.term_groups.get("consulting_companies", [])
         return company_norm in consulting_terms or industry_norm in {"consulting", "it services"}
 
-    def _is_hands_on_technical_role(self, title: str, description: str) -> bool:
+    def _is_hands_on_technical_role(self, normalized_title: str, normalized_description: str) -> bool:
         technical_titles = (
-            self.term_groups.get("strong_ai_titles", [])
-            + self.term_groups.get("adjacent_technical_titles", [])
+            self.compiled_term_groups.get("strong_ai_titles", ())
+            + self.compiled_term_groups.get("adjacent_technical_titles", ())
         )
-        blocking_terms = ["director", "vp", "vice president", "head", "manager", "principal architect"]
-        if _contains_any(title, blocking_terms) and not _contains_any(description, ["python", "built", "deployed", "implemented"]):
+        if _contains_any_normalized(normalized_title, self.compiled_technical_role_blockers) and not _contains_any_normalized(
+            normalized_description, self.compiled_technical_role_support
+        ):
             return False
-        return _contains_any(title, technical_titles) or _contains_any(description, ["python", "deployed", "built", "implemented"])
+        return _contains_any_normalized(normalized_title, technical_titles) or _contains_any_normalized(
+            normalized_description, self.compiled_technical_role_support
+        )
 
-    def _is_cv_speech_robotics_dominant(self, title: str, description: str) -> bool:
-        text = f"{title}\n{description}"
-        cv_terms = self.term_groups.get("cv_speech_robotics_only", [])
-        ir_terms = self.term_groups.get("retrieval_embeddings", []) + self.term_groups.get("ranking_recommendation", [])
-        return _contains_any(text, cv_terms) and not _contains_any(text, ir_terms)
+    def _is_cv_speech_robotics_dominant(self, normalized_text: str) -> bool:
+        cv_terms = self.compiled_term_groups.get("cv_speech_robotics_only", ())
+        ir_terms = (
+            self.compiled_term_groups.get("retrieval_embeddings", ())
+            + self.compiled_term_groups.get("ranking_recommendation", ())
+        )
+        return _contains_any_normalized(normalized_text, cv_terms) and not _contains_any_normalized(normalized_text, ir_terms)
+
+    def _current_role_direct_alignment(self, normalized_text: str) -> bool:
+        direct_terms = (
+            self.compiled_term_groups.get("retrieval_embeddings", ())
+            + self.compiled_term_groups.get("ranking_recommendation", ())
+            + self.compiled_term_groups.get("vector_db_hybrid_search", ())
+            + self.compiled_term_groups.get("evaluation", ())
+        )
+        return _contains_any_normalized(normalized_text, direct_terms)
 
     def _normalize_location_tier(self, location: str, country: str, willing_to_relocate: bool) -> Tuple[str, int]:
         location_norm = location.lower()
@@ -519,62 +682,20 @@ class FeatureExtractor:
         Compatibility helper for the existing scoring pipeline.
         """
         extracted = self.extract(candidate)
-        profile = candidate.get("profile", {})
-        skills_list = _ensure_list(candidate.get("skills"))
-        education_list = _ensure_list(candidate.get("education"))
-        signals = candidate.get("redrob_signals", {})
-        derived = extracted["derived_features"]
+        return self.extract_scoring_features_from_extracted(extracted, candidate)
 
-        candidate_years = profile.get("years_of_experience", 0.0) or 0.0
-        target_min = self.jd_profile.get("min_experience_years", 0)
-        target_max = self.jd_profile.get("max_experience_years", 50)
-
-        candidate_skill_names = {
-            _clean_text(skill.get("name")).lower()
-            for skill in skills_list
-            if _clean_text(skill.get("name"))
-        }
-        jd_required = {skill.lower() for skill in self.jd_profile.get("required_skills", [])}
-        jd_preferred = {skill.lower() for skill in self.jd_profile.get("preferred_skills", [])}
-
-        required_overlap = candidate_skill_names.intersection(jd_required)
-        preferred_overlap = candidate_skill_names.intersection(jd_preferred)
-
-        assessment_scores = signals.get("skill_assessment_scores", {})
-        matching_scores = [
-            score
-            for skill_name, score in assessment_scores.items()
-            if skill_name.lower() in jd_required or skill_name.lower() in jd_preferred
-        ]
-
-        highest_tier = 4
-        for edu in education_list:
-            tier_str = edu.get("tier", "unknown")
-            if tier_str == "tier_1":
-                highest_tier = min(highest_tier, 1)
-            elif tier_str == "tier_2":
-                highest_tier = min(highest_tier, 2)
-            elif tier_str == "tier_3":
-                highest_tier = min(highest_tier, 3)
-
+    def extract_scoring_features_from_extracted(
+        self,
+        extracted: Dict[str, Any],
+        candidate: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        derived = dict(extracted.get("derived_features", {}))
         return {
-            "exp_years": candidate_years,
-            "exp_deficit": max(0.0, target_min - candidate_years),
-            "exp_surplus": max(0.0, candidate_years - target_max),
-            "required_skills_match_ratio": (
-                len(required_overlap) / len(jd_required) if jd_required else 1.0
-            ),
-            "preferred_skills_match_ratio": (
-                len(preferred_overlap) / len(jd_preferred) if jd_preferred else 1.0
-            ),
-            "avg_relevant_assessment_score": (
-                sum(matching_scores) / len(matching_scores) if matching_scores else 0.0
-            ),
-            "education_tier": highest_tier,
-            "profile_completeness": signals.get("profile_completeness_score", 0.0),
-            "github_activity": self._github_score(signals.get("github_activity_score")),
-            "response_rate": signals.get("recruiter_response_rate", 0.0),
-            "notice_period": signals.get("notice_period_days", 90),
-            "open_to_work": 1.0 if signals.get("open_to_work_flag", False) else 0.0,
+            "candidate_id": extracted.get("candidate_id") or "UNKNOWN",
+            "profile_completeness": extracted.get("redrob_signals", {}).get("profile_completeness_score", 0.0),
+            "github_activity": self._github_score(extracted.get("redrob_signals", {}).get("github_activity_score")),
+            "response_rate": extracted.get("redrob_signals", {}).get("recruiter_response_rate", 0.0),
+            "notice_period": extracted.get("redrob_signals", {}).get("notice_period_days", 90),
+            "open_to_work": 1.0 if extracted.get("redrob_signals", {}).get("open_to_work_flag", False) else 0.0,
             **derived,
         }

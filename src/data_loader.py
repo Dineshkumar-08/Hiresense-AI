@@ -12,6 +12,11 @@ from typing import Any, Dict, Generator, Optional
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+try:
+    import orjson as _json
+except ImportError:  # pragma: no cover - optional optimization
+    import json as _json
+
 logger = logging.getLogger(__name__)
 
 WORD_NAMESPACE = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
@@ -69,7 +74,7 @@ def load_candidates_generator(
                 continue
 
             try:
-                record = json.loads(raw_line)
+                record = _json.loads(raw_line)
             except json.JSONDecodeError as exc:
                 stream_stats.skipped_malformed_lines += 1
                 logger.warning("Skipping malformed JSON on line %s: %s", line_number, exc)

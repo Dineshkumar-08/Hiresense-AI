@@ -299,6 +299,8 @@ class CandidateRanker:
         score_result = self.scorer.score_candidate(candidate)
         direct_career_evidence = self._direct_career_evidence(score_result)
         signals = candidate.get("redrob_signals") or {}
+        profile = candidate.get("profile") or {}
+        career_history = candidate.get("career_history") or []
         notice_period_days = _safe_int(
             score_result.evidence_summary.get("logistics", {}).get("notice_period_days"),
             _safe_int(signals.get("notice_period_days"), 9999),
@@ -311,9 +313,44 @@ class CandidateRanker:
             notice_period_days=notice_period_days,
             interview_completion=interview_completion,
             context={
-                "profile": candidate.get("profile") or {},
-                "career_history": candidate.get("career_history") or [],
-                "redrob_signals": signals,
+                "profile": {
+                    "current_title": profile.get("current_title"),
+                    "current_industry": profile.get("current_industry"),
+                    "location": profile.get("location"),
+                    "country": profile.get("country"),
+                    "years_of_experience": profile.get("years_of_experience"),
+                },
+                "career_history": [
+                    {
+                        "title": role.get("title"),
+                        "company": role.get("company"),
+                        "description": role.get("description"),
+                        "industry": role.get("industry"),
+                        "duration_months": role.get("duration_months"),
+                        "start_date": role.get("start_date"),
+                        "end_date": role.get("end_date"),
+                        "is_current": role.get("is_current"),
+                    }
+                    for role in career_history
+                ],
+                "redrob_signals": {
+                    key: signals.get(key)
+                    for key in (
+                        "notice_period_days",
+                        "open_to_work_flag",
+                        "willing_to_relocate",
+                        "recruiter_response_rate",
+                        "avg_response_time_hours",
+                        "profile_completeness_score",
+                        "interview_completion_rate",
+                        "offer_acceptance_rate",
+                        "github_activity_score",
+                        "last_active_date",
+                        "verified_email",
+                        "verified_phone",
+                        "linkedin_connected",
+                    )
+                },
             },
         )
 
