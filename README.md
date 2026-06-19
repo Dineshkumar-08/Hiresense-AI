@@ -104,6 +104,57 @@ On PowerShell, you can re-check the frozen file hash with:
 Get-FileHash outputs/FINAL_SUBMISSION.csv -Algorithm SHA256
 ```
 
+## Hosted Streamlit Sandbox
+
+HireSense AI includes a visual, interactive Streamlit sandbox to preview and debug the candidate ranking pipeline on small datasets (up to 100 candidates).
+
+### Local Execution
+
+To run the Streamlit app locally:
+
+1. Ensure requirements are installed:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Start the application:
+   ```bash
+   streamlit run app.py
+   ```
+3. Open `http://localhost:8501` in your browser.
+
+### Docker Execution
+
+To build and run the sandbox inside a secure Docker container:
+
+1. Build the Docker image:
+   ```bash
+   docker build -t hiresense-ai-sandbox .
+   ```
+2. Run the container:
+   ```bash
+   docker run -p 8501:8501 hiresense-ai-sandbox
+   ```
+3. Access `http://localhost:8501` in your web browser.
+
+### Streamlit Cloud Deployment
+
+To deploy this app to Streamlit Community Cloud:
+
+1. Push your repository code (including `app.py`, `src/`, `data/job_description.docx`, `demo/`, `requirements.txt`) to GitHub.
+2. Sign in to [Streamlit Share](https://share.streamlit.io/).
+3. Click "New App", select your GitHub repository, branch, and specify `app.py` as the entrypoint.
+4. Click "Deploy". The application will automatically build and deploy.
+
+### Sandbox Limitations
+
+- **Dataset Size:** The sandbox restricts uploads to a maximum of 100 candidates to prevent browser/server performance degradation.
+- **Full Run Confirmation:** The sandbox is only intended for demonstration and verification on small samples. Running the full 100,000-candidate ranking dataset still requires executing the production entrypoint:
+  ```bash
+  python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out outputs/submission.csv --audit-out outputs/top-200-audit.csv
+  ```
+- **CPU & Offline Constraints:** The app is configured for CPU-only processing and requires zero network access during ranking.
+
 ## AI Tools Declaration
 
 AI-assisted development tools were used during engineering and documentation work for this repository, including OpenAI Codex for implementation support, validation scripting, and README/report updates. No AI model or hosted API is used during the ranking runtime itself; submission generation is fully offline and deterministic.
+
