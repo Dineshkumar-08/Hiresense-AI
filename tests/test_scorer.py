@@ -466,6 +466,41 @@ def test_top10_eligibility_requires_direct_description_evidence(scorer: Scorer):
     assert not_eligible.top10_eligible is False
 
 
+def test_top10_eligibility_requires_current_role_alignment_and_practical_notice(scorer: Scorer):
+    current_role_mismatch = make_candidate(
+        candidate_id="TOP10-CURRENT-MISMATCH",
+        career_history=[
+            {
+                "title": "AI Engineer",
+                "company": "OpsCo",
+                "industry": "Software",
+                "description": "Built churn prediction pipelines, MLflow tracking, and Kubeflow orchestration for retention models.",
+                "start_date": "2024-01-01",
+                "end_date": None,
+                "duration_months": 30,
+                "is_current": True,
+            },
+            {
+                "title": "ML Engineer",
+                "company": "SearchCo",
+                "industry": "Software",
+                "description": "Owned search ranking, Pinecone retrieval, and NDCG evaluation for candidate matching.",
+                "start_date": "2021-01-01",
+                "end_date": "2023-12-31",
+                "duration_months": 36,
+                "is_current": False,
+            },
+        ],
+    )
+    long_notice = make_candidate(candidate_id="TOP10-LONG-NOTICE", notice_period_days=90)
+
+    mismatch_result = scorer.score_candidate(current_role_mismatch)
+    long_notice_result = scorer.score_candidate(long_notice)
+
+    assert mismatch_result.top10_eligible is False
+    assert long_notice_result.top10_eligible is False
+
+
 @pytest.mark.parametrize(
     "candidate_builder",
     [

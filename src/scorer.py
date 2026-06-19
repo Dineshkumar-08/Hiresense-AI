@@ -96,6 +96,12 @@ class Scorer:
         "research lab",
         "academic",
     )
+    TOP10_BLOCKING_SOFT_FLAG_PREFIXES = (
+        "CONSULTING_ONLY_PROFILE",
+        "INTERNATIONAL_WITHOUT_RELOCATION",
+        "LONG_NOTICE_PERIOD",
+        "MODERATE_EXPERIENCE_MISMATCH",
+    )
 
     def __init__(
         self,
@@ -227,6 +233,8 @@ class Scorer:
             skill_only_cap=5.0,
             support_bonus=min(4.0, production * 0.8 + scale * 0.6),
         )
+        if ranking_desc == 0:
+            retrieval_score = min(retrieval_score, 12.0 if evaluation_desc > 0 else 10.5)
         evaluation_score = self._evidence_component(
             desc_hits=evaluation_desc,
             skill_hits=evaluation_skills,
@@ -277,7 +285,7 @@ class Scorer:
 
         product_score = round(product_ratio * 10.0, 4)
         years_score = round(6.0 * max(0.0, 1.0 - (abs(years - 7.0) / 4.0)), 4)
-        hands_on_score = 5.0 if current_hands_on else 1.0
+        hands_on_score = 5.0 if current_hands_on else 0.5
         ml_score = round(ml_ratio * 4.0, 4)
 
         return round(min(25.0, product_score + years_score + hands_on_score + ml_score), 4)
@@ -429,6 +437,7 @@ class Scorer:
         if trust.hard_excluded:
             return False
 
+        direct = self._direct_evidence(features)
         retrieval_desc_present = (_safe_int(features.get("retrieval_career_description_present"), 0) or 0) == 1
         ranking_desc_present = (_safe_int(features.get("ranking_career_description_present"), 0) or 0) == 1
         vector_desc_present = (_safe_int(features.get("vector_db_career_description_present"), 0) or 0) == 1
@@ -438,11 +447,31 @@ class Scorer:
 
         product_ratio = _safe_float(features.get("product_company_ratio"), 0.0)
         ownership_evidence = self._has_ownership_evidence(candidate)
-        if product_ratio <= 0.0 and not ownership_evidence:
+        if product_ratio < 0.15 and not ownership_evidence:
+            return False
+        if product_ratio < 0.25 and not self._current_industry_is_product(candidate):
             return False
 
         days_since_active = _safe_int(features.get("days_since_active"), None)
         if days_since_active is None or days_since_active > 90:
+            return False
+
+        notice_period = _safe_int(features.get("notice_period_days", features.get("notice_period")), None)
+        if notice_period is None or notice_period > 60:
+            return False
+
+        open_to_work = (_safe_int(features.get("open_to_work_status"), 0) or 0) == 1
+        response_rate = _safe_float(features.get("response_rate"), 0.0)
+        if not open_to_work and response_rate < 0.25:
+            return False
+
+        if direct["production"] < 2 and not ownership_evidence:
+            return False
+
+        if direct["ranking"] == 0 and direct["evaluation"] == 0:
+            return False
+
+        if not self._current_role_is_directly_aligned(candidate):
             return False
 
         if self._is_research_only(candidate, features):
@@ -457,10 +486,14 @@ class Scorer:
         if location_label == "outside_india" and not willing_to_relocate:
             return False
 
-        if trust.trust_multiplier < 0.85 or trust.soft_penalty_points > 12.0:
+        if trust.trust_multiplier < 0.90 or trust.soft_penalty_points > 10.0:
             return False
 
-        if any(flag.startswith("CONSULTING_ONLY_PROFILE") for flag in trust.soft_flags) and not ownership_evidence:
+        if any(
+            flag.startswith(prefix)
+            for flag in trust.soft_flags
+            for prefix in self.TOP10_BLOCKING_SOFT_FLAG_PREFIXES
+        ):
             return False
 
         return True
@@ -500,6 +533,9 @@ class Scorer:
                 "location_tier": _clean_text(features.get("normalized_location_tier_label")),
                 "notice_period_days": _safe_int(features.get("notice_period_days", features.get("notice_period")), None),
                 "willing_to_relocate": bool(features.get("willing_to_relocate")),
+            },
+            "calibration": {
+                "current_role_aligned": self._current_role_is_directly_aligned(candidate),
             },
             "trust": {
                 "trust_multiplier": trust.trust_multiplier,
@@ -579,6 +615,60 @@ class Scorer:
         has_research_signal = _contains_any(descriptions, self.RESEARCH_ONLY_TERMS)
         production_signal = (_safe_int(features.get("production_deployment_evidence"), 0) or 0) > 0
         return has_research_signal and not production_signal
+
+    def _direct_evidence(self, features: Dict[str, Any]) -> Dict[str, int]:
+        return {
+            "retrieval": _safe_int(features.get("retrieval_career_description_evidence"), 0) or 0,
+            "ranking": _safe_int(features.get("ranking_career_description_evidence"), 0) or 0,
+            "vector_db": _safe_int(features.get("vector_db_career_description_evidence"), 0) or 0,
+            "evaluation": _safe_int(features.get("evaluation_career_description_evidence"), 0) or 0,
+            "production": _safe_int(features.get("production_deployment_evidence"), 0) or 0,
+        }
+
+    def _current_role_is_directly_aligned(self, candidate: Optional[Dict[str, Any]]) -> bool:
+        if not candidate:
+            return False
+        role = self._current_role(candidate)
+        if not role:
+            return False
+        text = "\n".join(
+            [
+                _clean_text(role.get("title")),
+                _clean_text(role.get("description")),
+            ]
+        )
+        direct_terms = (
+            self.extractor.term_groups.get("retrieval_embeddings", [])
+            + self.extractor.term_groups.get("ranking_recommendation", [])
+            + self.extractor.term_groups.get("vector_db_hybrid_search", [])
+            + self.extractor.term_groups.get("evaluation", [])
+        )
+        return _contains_any(text, direct_terms)
+
+    def _current_role(self, candidate: Dict[str, Any]) -> Dict[str, Any]:
+        career_history = candidate.get("career_history") or []
+        current_roles = [role for role in career_history if role.get("is_current")]
+        if current_roles:
+            return current_roles[0]
+        if career_history:
+            return max(
+                career_history,
+                key=lambda role: (
+                    role.get("start_date") or "",
+                    _safe_int(role.get("duration_months"), 0) or 0,
+                ),
+            )
+        return {}
+
+    def _current_industry_is_product(self, candidate: Optional[Dict[str, Any]]) -> bool:
+        if not candidate:
+            return False
+        profile = candidate.get("profile") or {}
+        current_industry = _clean_text(profile.get("current_industry"))
+        return _contains_any(
+            current_industry,
+            ("software", "saas", "ai/ml", "fintech", "e-commerce", "marketplace", "hr-tech", "product"),
+        )
 
     def _looks_like_candidate(self, payload: Dict[str, Any]) -> bool:
         return any(key in payload for key in ("profile", "career_history", "redrob_signals", "skills"))

@@ -122,16 +122,30 @@ This keeps trust penalties centralized and avoids double penalties. Category sco
 
 - no hard exclusion
 - direct career-description evidence for retrieval, ranking, search, or embeddings
-- product-company evidence or strong ownership evidence
+- current role is still directly aligned to retrieval, ranking, recommendation, vector-search, or evaluation work
+- product-company evidence with practical product context, not only a weak or ambiguous ratio
+- direct production or ownership evidence from career descriptions
+- ranking or evaluation evidence is present in career descriptions
 - activity within 90 days
+- notice period is practical for a recruiter shortlist (`<= 60` days)
+- availability is practical enough to act on now
 - not pure research-only
 - not CV/speech/robotics-only dominant
 - practical India location or explicit relocation willingness
-- acceptable trust quality
+- no serious trust or logistics flags
 
 This gate is stricter than general scoring because the challenge overweights `NDCG@10`.
 
-## 8. Auditability
+## 8. Phase 10 Calibration Notes
+
+Phase 10 adds ranking calibration without hardcoding candidate IDs:
+
+- submission scores now mirror the real final score range instead of adding a top-10 offset
+- retrieval-only description evidence is capped more aggressively when ranking evidence is absent
+- top-10 sorting now breaks close ties using ranking evidence, evaluation evidence, production evidence, notice period, interview completion, and GitHub activity
+- reasoning now surfaces current-role mismatch and a concrete primary gap when the best historical evidence is older than the current role context
+
+## 9. Auditability
 
 `evidence_summary` records:
 

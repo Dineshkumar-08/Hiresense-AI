@@ -114,6 +114,17 @@ class RankedCandidate:
     def hard_excluded(self) -> bool:
         return bool(self.score_result.hard_excluded)
 
+    @property
+    def github_score(self) -> float:
+        value = self.score_result.evidence_summary.get("github", {}).get("score")
+        score = _safe_float(value, -1.0)
+        return score if score >= 0.0 else -1.0
+
+    @property
+    def direct_evidence(self) -> Dict[str, int]:
+        direct = self.score_result.evidence_summary.get("direct_evidence", {})
+        return {key: _safe_int(value, 0) for key, value in direct.items()}
+
     def to_submission_row(self, rank: int) -> Dict[str, Any]:
         return {
             "candidate_id": self.candidate_id,
@@ -357,8 +368,7 @@ class CandidateRanker:
         finalized: List[RankedCandidate] = []
         previous_score: Optional[float] = None
         for index, entry in enumerate(ranked_entries):
-            priority_boost = 1000.0 if index < 10 and entry.top10_eligible else 0.0
-            score = round(entry.final_score + priority_boost, 4)
+            score = round(entry.final_score, 4)
             if previous_score is not None:
                 if score >= previous_score:
                     score = round(previous_score - 0.0001, 4)
@@ -371,17 +381,24 @@ class CandidateRanker:
         return (
             entry.final_score,
             entry.direct_career_evidence,
+            entry.direct_evidence.get("production", 0),
+            entry.direct_evidence.get("ranking", 0),
             -entry.notice_period_days,
             entry.interview_completion,
+            entry.github_score,
             -self._candidate_number(entry.candidate_id),
         )
 
     def _top10_strength_key(self, entry: RankedCandidate) -> Tuple[Any, ...]:
         return (
             entry.final_score,
+            entry.direct_evidence.get("ranking", 0),
+            entry.direct_evidence.get("evaluation", 0),
+            entry.direct_evidence.get("production", 0),
             entry.direct_career_evidence,
             -entry.notice_period_days,
             entry.interview_completion,
+            entry.github_score,
             -self._candidate_number(entry.candidate_id),
         )
 
@@ -389,17 +406,24 @@ class CandidateRanker:
         return (
             -entry.final_score,
             -entry.direct_career_evidence,
+            -entry.direct_evidence.get("production", 0),
+            -entry.direct_evidence.get("ranking", 0),
             entry.notice_period_days,
             -entry.interview_completion,
+            -entry.github_score,
             entry.candidate_id,
         )
 
     def _top10_sort_key(self, entry: RankedCandidate) -> Tuple[Any, ...]:
         return (
             -entry.final_score,
+            -entry.direct_evidence.get("ranking", 0),
+            -entry.direct_evidence.get("evaluation", 0),
+            -entry.direct_evidence.get("production", 0),
             -entry.direct_career_evidence,
             entry.notice_period_days,
             -entry.interview_completion,
+            -entry.github_score,
             entry.candidate_id,
         )
 

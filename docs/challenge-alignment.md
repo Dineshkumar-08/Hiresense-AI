@@ -13,11 +13,11 @@ Build an offline candidate ranking engine that processes the job description and
 | **JD fit** | `src/jd_profile.py` | Supplies a fixed structured profile and evaluation date. |
 | **Source-aware parsing** | `src/feature_extractor.py` | Separates career descriptions from skill lists so stronger evidence can be weighted correctly. |
 | **Trust and honeypot defense** | `src/trust_checks.py` | Produces `hard_excluded`, `hard_flags`, `soft_flags`, `trust_multiplier`, and `soft_penalty_points`. |
-| **Deterministic fit scoring** | `src/scorer.py` | Applies the five category caps, the availability multiplier, and the trust layer to return auditable `ScoreResult` objects. |
-| **Explainable ranking output** | `src/reasoning.py` | Can consume structured score context without the scorer becoming a black box. |
-| **Submission-safe ordering** | `src/ranker.py` | Preserves sorting and CSV output rules without modifying Phase 6 scoring logic. |
+| **Deterministic fit scoring** | `src/scorer.py` | Applies the five category caps, the availability multiplier, the trust layer, and stricter top-10 calibration rules. |
+| **Explainable ranking output** | `src/reasoning.py` | Uses candidate-specific evidence and explicit gap framing so shortlist reasoning stays recruiter-trustable. |
+| **Submission-safe ordering** | `src/ranker.py` | Preserves deterministic sorting, validator-safe score ordering, and signal-based tie-breakers for close ranks. |
 
-## 3. What Phase 6 Fixes
+## 3. What Phase 6 And Phase 10 Fix
 
 Phase 6 explicitly addresses the risks called out in `docs/ranking-strategy-review.md`:
 
@@ -28,6 +28,9 @@ Phase 6 explicitly addresses the risks called out in `docs/ranking-strategy-revi
 - availability is multiplicative, not additive
 - trust penalties are reused from one auditable source
 - top-10 eligibility requires direct description evidence and practical hireability
+- top-10 eligibility now also requires current-role alignment, practical notice, and stronger product-context confidence
+- close ranking ties are broken using recruiter-meaningful signals instead of a synthetic score boost
+- reasoning explicitly calls out the main gap when current-role fit, evaluation evidence, logistics, or trust signals are weaker
 
 ## 4. Human-in-the-Loop Alignment
 

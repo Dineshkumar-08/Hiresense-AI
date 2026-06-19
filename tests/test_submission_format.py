@@ -114,6 +114,7 @@ def test_ranker_submission_output_meets_required_constraints(tmp_path):
 
     scores = [float(row["score"]) for row in rows]
     assert all(scores[index] >= scores[index + 1] for index in range(len(scores) - 1))
+    assert max(scores) < 200.0
 
     with audit_path.open("r", encoding="utf-8", newline="") as handle:
         audit_rows = list(csv.DictReader(handle))
