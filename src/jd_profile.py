@@ -1,82 +1,357 @@
 """
-Job Description Profiler Module
-Extracts core criteria, skills, experience requirements, and education constraints from the JD.
+Deterministic job-description profile for the Senior AI Engineer - Founding Team role.
 """
 
-import re
+from __future__ import annotations
+
 import logging
-from typing import Dict, Any, List
+from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_EVALUATION_DATE = "2026-06-18"
+
+NORMALIZED_TERMS: Dict[str, str] = {
+    "rag": "retrieval",
+    "retrieval augmented generation": "retrieval",
+    "semantic retrieval": "retrieval",
+    "dense retrieval": "retrieval",
+    "sparse retrieval": "retrieval",
+    "document retrieval": "retrieval",
+    "passage retrieval": "retrieval",
+    "candidate matching": "matching",
+    "jd matching": "matching",
+    "job matching": "matching",
+    "talent matching": "matching",
+    "search relevance": "ranking",
+    "relevance scoring": "ranking",
+    "learning to rank": "learning_to_rank",
+    "ltr": "learning_to_rank",
+    "re-ranking": "reranking",
+    "reranking": "reranking",
+    "vector search": "vector_database",
+    "vector db": "vector_database",
+    "vector database": "vector_database",
+    "ann": "approximate_nearest_neighbor",
+    "approximate nearest neighbor": "approximate_nearest_neighbor",
+    "sentence transformers": "sentence_transformers",
+    "sentence-transformers": "sentence_transformers",
+    "openai embeddings": "embeddings",
+    "embedding model": "embeddings",
+    "a/b": "ab_testing",
+    "a-b testing": "ab_testing",
+    "ab test": "ab_testing",
+    "offline to online correlation": "offline_online_correlation",
+    "offline-to-online correlation": "offline_online_correlation",
+    "fine tuning": "fine_tuning",
+    "fine-tuning": "fine_tuning",
+    "qlora": "qlora",
+    "lora": "lora",
+    "peft": "peft",
+    "cv": "computer_vision",
+    "computer vision": "computer_vision",
+    "asr": "speech",
+    "tts": "speech",
+    "speech recognition": "speech",
+}
+
+TERM_GROUPS: Dict[str, List[str]] = {
+    "retrieval_embeddings": [
+        "retrieval",
+        "semantic search",
+        "dense retrieval",
+        "sparse retrieval",
+        "hybrid retrieval",
+        "embeddings",
+        "text embeddings",
+        "openai embeddings",
+        "sentence-transformers",
+        "bge",
+        "e5",
+        "bi-encoder",
+        "cross-encoder",
+        "two-tower",
+        "query expansion",
+        "query understanding",
+    ],
+    "ranking_recommendation": [
+        "ranking",
+        "ranking system",
+        "re-ranking",
+        "reranking",
+        "recommendation",
+        "recommendation system",
+        "matching",
+        "candidate ranking",
+        "job matching",
+        "talent matching",
+        "relevance scoring",
+        "learning to rank",
+        "ltr",
+        "xgboost",
+        "pairwise ranking",
+        "listwise ranking",
+        "pointwise ranking",
+    ],
+    "vector_db_hybrid_search": [
+        "vector search",
+        "vector database",
+        "vector db",
+        "hybrid search",
+        "bm25",
+        "pinecone",
+        "weaviate",
+        "qdrant",
+        "milvus",
+        "opensearch",
+        "elasticsearch",
+        "faiss",
+        "annoy",
+        "scann",
+        "approximate nearest neighbor",
+        "ann index",
+        "index refresh",
+        "embedding drift",
+    ],
+    "evaluation": [
+        "ndcg",
+        "mrr",
+        "map",
+        "offline benchmark",
+        "offline evaluation",
+        "online evaluation",
+        "offline-to-online correlation",
+        "a/b testing",
+        "ab test",
+        "ab testing",
+        "recruiter feedback loop",
+        "evaluation framework",
+        "ranking evaluation",
+        "retrieval-quality regression",
+    ],
+    "production_scale": [
+        "production",
+        "deployed",
+        "shipped",
+        "launched",
+        "real users",
+        "latency",
+        "throughput",
+        "scale",
+        "scalable",
+        "high traffic",
+        "millions",
+        "100k",
+        "1m",
+        "10m",
+        "requests",
+        "users",
+        "documents",
+        "candidates",
+        "pipeline",
+        "model serving",
+    ],
+    "python_engineering": [
+        "python",
+        "fastapi",
+        "django",
+        "flask",
+        "pytest",
+        "unit test",
+        "testing",
+        "code review",
+        "typing",
+        "linting",
+        "quality",
+        "production code",
+        "design review",
+        "backend",
+        "api",
+    ],
+    "fine_tuning": [
+        "fine-tuning",
+        "fine tuning",
+        "lora",
+        "qlora",
+        "peft",
+        "adapter tuning",
+        "instruction tuning",
+    ],
+    "product_startup_experience": [
+        "startup",
+        "series a",
+        "series b",
+        "series c",
+        "product company",
+        "saas",
+        "marketplace",
+        "hr-tech",
+        "recruiting tech",
+        "e-commerce",
+        "fintech",
+        "edtech",
+        "food delivery",
+        "software",
+        "ai/ml",
+    ],
+    "consulting_companies": [
+        "tcs",
+        "tata consultancy services",
+        "infosys",
+        "wipro",
+        "accenture",
+        "cognizant",
+        "capgemini",
+        "hcl",
+        "hcl technologies",
+        "tech mahindra",
+        "mphasis",
+        "ltimindtree",
+        "mindtree",
+        "hexaware",
+    ],
+    "strong_ai_titles": [
+        "ai engineer",
+        "senior ai engineer",
+        "ml engineer",
+        "machine learning engineer",
+        "applied scientist",
+        "applied ai engineer",
+        "ai research engineer",
+        "data scientist",
+        "search engineer",
+        "ranking engineer",
+        "relevance engineer",
+        "nlp engineer",
+    ],
+    "adjacent_technical_titles": [
+        "backend engineer",
+        "software engineer",
+        "senior software engineer",
+        "data engineer",
+        "analytics engineer",
+        "platform engineer",
+        "ml platform engineer",
+        "search platform engineer",
+        "infra engineer",
+        "developer",
+        "technical lead",
+        "architect",
+    ],
+    "nontechnical_titles": [
+        "marketing manager",
+        "hr manager",
+        "business analyst",
+        "project manager",
+        "customer support",
+        "operations manager",
+        "content writer",
+        "sales executive",
+        "graphic designer",
+        "accountant",
+        "civil engineer",
+        "mechanical engineer",
+    ],
+    "cv_speech_robotics_only": [
+        "computer vision",
+        "object detection",
+        "image classification",
+        "yolo",
+        "segmentation",
+        "ocr",
+        "speech recognition",
+        "asr",
+        "tts",
+        "robotics",
+        "slam",
+        "autonomous systems",
+        "perception",
+    ],
+}
+
+LOCATION_TIERS: Dict[str, Dict[str, Any]] = {
+    "pune_noida": {
+        "tier": 5,
+        "cities": ["pune", "noida"],
+    },
+    "preferred_india": {
+        "tier": 4,
+        "cities": ["bangalore", "bengaluru", "hyderabad", "mumbai", "delhi", "delhi ncr", "gurgaon", "gurugram"],
+    },
+    "tier1_india": {
+        "tier": 3,
+        "cities": ["chennai", "kolkata", "ahmedabad", "pune", "noida", "bangalore", "bengaluru", "hyderabad", "mumbai"],
+    },
+    "other_india": {
+        "tier": 2,
+        "cities": [],
+    },
+    "outside_india_relocatable": {
+        "tier": 1,
+        "cities": [],
+    },
+    "outside_india": {
+        "tier": 0,
+        "cities": [],
+    },
+}
+
+
+def build_structured_jd_profile() -> Dict[str, Any]:
+    required_skills = [
+        "python",
+        "retrieval",
+        "embeddings",
+        "ranking",
+        "vector database",
+        "hybrid search",
+        "ndcg",
+        "mrr",
+        "map",
+    ]
+    preferred_skills = [
+        "learning to rank",
+        "fine-tuning",
+        "lora",
+        "qlora",
+        "peft",
+        "recommendation",
+        "marketplace",
+        "hr-tech",
+    ]
+    return {
+        "role_id": "senior_ai_engineer_founding_team",
+        "title": "Senior AI Engineer - Founding Team",
+        "company": "Redrob AI",
+        "employment_type": "full-time",
+        "evaluation_date": DEFAULT_EVALUATION_DATE,
+        "min_experience_years": 5.0,
+        "max_experience_years": 9.0,
+        "ideal_experience_years": 7.0,
+        "preferred_work_mode": "hybrid",
+        "max_notice_period_days": 180,
+        "required_skills": required_skills,
+        "preferred_skills": preferred_skills,
+        "hard_requirements": [
+            "production retrieval with embeddings",
+            "vector databases or hybrid search in production",
+            "ranking evaluation with NDCG/MRR/MAP/A-B testing",
+            "strong Python engineering quality",
+            "recent hands-on coding",
+        ],
+        "term_groups": TERM_GROUPS,
+        "location_tiers": LOCATION_TIERS,
+        "normalized_terms": NORMALIZED_TERMS,
+    }
+
+
 def parse_job_description(raw_text: str) -> Dict[str, Any]:
     """
-    Parses the raw text of the job description to build a structured JD Profile.
-    This works locally using heuristic and regex parsing (no network/no LLMs).
-    
-    Args:
-        raw_text: The complete textual content of the Job Description.
-        
-    Returns:
-        A dictionary mapping JD constraints (e.g., required skills, target experience).
+    Return the deterministic structured JD profile for this phase.
     """
-    logger.info("Profiling job description text...")
-    
-    # Initialize the structured profile with default fields
-    profile = {
-        "title": "Software Engineer",
-        "min_experience_years": 0,
-        "max_experience_years": 50,
-        "required_skills": [],
-        "preferred_skills": [],
-        "target_education_tier": "any",
-        "preferred_work_mode": "any",
-        "max_notice_period_days": 180,
-    }
-    
-    if not raw_text:
-        return profile
-        
-    # Heuristic/regex extraction examples:
-    # 1. Experience matching (e.g., "5+ years", "3-7 years")
-    exp_patterns = [
-        r"(\d+)\s*\+\s*years",
-        r"(\d+)\s*to\s*(\d+)\s*years",
-        r"(\d+)-(\d+)\s*years",
-    ]
-    for pattern in exp_patterns:
-        match = re.search(pattern, raw_text, re.IGNORECASE)
-        if match:
-            groups = match.groups()
-            if len(groups) == 1:
-                profile["min_experience_years"] = float(groups[0])
-            elif len(groups) == 2:
-                profile["min_experience_years"] = float(groups[0])
-                profile["max_experience_years"] = float(groups[1])
-            break
-
-    # 2. Heuristic skill matching from common tech words
-    tech_keywords = [
-        "python", "java", "sql", "aws", "react", "c++", "kubernetes", 
-        "docker", "fastapi", "django", "machine learning", "pytorch", 
-        "tensorflow", "golang", "typescript", "javascript", "microservices"
-    ]
-    
-    found_skills = []
-    for skill in tech_keywords:
-        if re.search(r"\b" + re.escape(skill) + r"\b", raw_text, re.IGNORECASE):
-            found_skills.append(skill)
-            
-    # Split discovered keywords into required/preferred placeholders
-    if found_skills:
-        profile["required_skills"] = found_skills[:3]
-        profile["preferred_skills"] = found_skills[3:]
-        
-    # 3. Work mode discovery
-    for mode in ["remote", "hybrid", "onsite"]:
-        if re.search(r"\b" + mode + r"\b", raw_text, re.IGNORECASE):
-            profile["preferred_work_mode"] = mode
-            break
-            
-    logger.debug(f"Generated JD Profile: {profile}")
+    profile = build_structured_jd_profile()
+    if raw_text:
+        logger.info("Loaded structured JD profile for %s", profile["title"])
+    else:
+        logger.warning("JD text missing; using deterministic fallback profile for %s", profile["title"])
     return profile

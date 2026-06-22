@@ -1,20 +1,42 @@
 # Challenge Alignment: Intelligent Candidate Discovery & Ranking
 
-This document aligns the HireSense AI architectural components with the official competition objectives for the **India Runs Intelligent Candidate Discovery & Ranking Challenge**.
+This document aligns HireSense AI with the official competition objective: produce a deterministic offline shortlist that ranks the most practically hireable candidates highest while avoiding keyword stuffing and honeypots.
 
 ## 1. Challenge Goal
-To build an offline, deterministic ranking engine that processes a job description and a dataset of 100,000 candidate profiles to produce a shortlist of the top 100 candidates.
 
-## 2. Match Criteria and System Mapping
+Build an offline candidate ranking engine that processes the job description and the candidate dataset to produce a top-100 shortlist, with especially high precision in the top 10.
 
-| Challenge Target Dimension | HireSense AI Component | Approach & Rationale |
+## 2. System Mapping
+
+| Challenge Target Dimension | HireSense AI Component | Phase 6 Alignment |
 | :--- | :--- | :--- |
-| **Job Requirement Fit** | `src/jd_profile.py` | Extracts keywords, required experience range, and key technical skills. |
-| **Profile Parsing** | `src/data_loader.py` | Efficiently loads and reads candidate fields from JSONL data. |
-| **Comparative Features** | `src/feature_extractor.py` | Derives structured inputs such as experience deficit, skill coverage, and education scores. |
-| **Engagement & Trust** | `src/trust_checks.py` | Cross-checks timeline consistency and validates platform responsiveness. |
-| **Explainable Output** | `src/reasoning.py` | Generates transparent, recruiter-facing matching logic reasons for the shortlist. |
-| **Strict Output Rules** | `src/ranker.py` | Filters candidates, handles ties by ID, and writes exactly 100 valid CSV entries. |
+| **JD fit** | `src/jd_profile.py` | Supplies a fixed structured profile and evaluation date. |
+| **Source-aware parsing** | `src/feature_extractor.py` | Separates career descriptions from skill lists so stronger evidence can be weighted correctly. |
+| **Trust and honeypot defense** | `src/trust_checks.py` | Produces `hard_excluded`, `hard_flags`, `soft_flags`, `trust_multiplier`, and `soft_penalty_points`. |
+| **Deterministic fit scoring** | `src/scorer.py` | Applies the five category caps, the availability multiplier, the trust layer, and stricter top-10 calibration rules. |
+| **Explainable ranking output** | `src/reasoning.py` | Uses candidate-specific evidence and explicit gap framing so shortlist reasoning stays recruiter-trustable. |
+| **Submission-safe ordering** | `src/ranker.py` | Preserves deterministic sorting, validator-safe score ordering, and signal-based tie-breakers for close ranks. |
 
-## 3. Human-in-the-Loop Alignment
-The final ranking is not a black box. The reasoning column is structured specifically to communicate *why* a candidate is placed at a specific rank, allowing recruiters to quickly verify suitability.
+## 3. What Phase 6 And Phase 10 Fix
+
+Phase 6 explicitly addresses the risks called out in `docs/ranking-strategy-review.md`:
+
+- career-description evidence scores much higher than skill-list evidence
+- skill-only matches are capped
+- missing GitHub is neutral instead of defaulting to `50`
+- hard-excluded candidates score `0`
+- availability is multiplicative, not additive
+- trust penalties are reused from one auditable source
+- top-10 eligibility requires direct description evidence and practical hireability
+- top-10 eligibility now also requires current-role alignment, practical notice, and stronger product-context confidence
+- close ranking ties are broken using recruiter-meaningful signals instead of a synthetic score boost
+- reasoning explicitly calls out the main gap when current-role fit, evaluation evidence, logistics, or trust signals are weaker
+
+## 4. Human-in-the-Loop Alignment
+
+The scorer returns structured evidence rather than opaque weights alone. Recruiters and judges can inspect:
+
+- why a candidate scored well technically
+- whether the fit came from descriptions or only from a skills list
+- whether penalties came from trust issues, inactivity, or logistics
+- whether the candidate was considered strong enough for top-10 precision
