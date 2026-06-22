@@ -47,6 +47,7 @@ env/
 # Ignore raw data files except README.md
 data/*
 !data/README.md
+!data/job_description.docx
 
 # Ignore outputs except gitkeep
 outputs/*

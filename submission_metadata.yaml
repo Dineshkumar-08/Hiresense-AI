@@ -1,0 +1,83 @@
+# Redrob Hackathon — Submission Metadata
+
+# ============================================================================
+# Team identity
+# ============================================================================
+team_name: "HireSense-AI"
+
+primary_contact:
+  name: "Dinesh Kumar"
+  email: "dineshai452@outlook.com"
+  phone: "+91-8190855557"
+
+team_members:
+  - name: "Dinesh Kumar"
+    email: "dineshai452@outlook.com"
+    role: "Senior DevOps Engineer"
+
+# ============================================================================
+# Code and reproducibility
+# ============================================================================
+github_repo: "https://github.com/Dineshkumar-08/Hiresense-AI"
+
+sandbox_link: "https://hiresense-ai-demo.streamlit.app/"
+
+reproduce_command: "python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out outputs/submission.csv --audit-out outputs/top-200-audit.csv"
+
+# ============================================================================
+# Compute environment
+# ============================================================================
+compute:
+  platform: "Windows workstation"
+  cpu_cores: 12
+  ram_gb: 16
+  python_version: "3.14.2"
+  os: "Windows (manual version confirmation recommended)"
+  uses_gpu_for_inference: false
+  has_network_during_ranking: false
+  pre_computation_required: false
+  pre_computation_time_minutes: 0
+
+# ============================================================================
+# AI tools declaration
+# ============================================================================
+ai_tools_used:
+  - "ChatGPT"
+  - "Claude"
+  - "Codex"
+  - "Other"
+
+ai_usage_summary: |
+  ChatGPT, Claude, and Codex were used during development for planning,
+  code review, debugging, refactoring, documentation, and validation support.
+  Antigravity was used as an additional AI-assisted engineering tool for
+  scaffolding and integration help. No candidate ranking step calls any hosted
+  LLM, external API, or network service. All final ranking logic is local,
+  deterministic, CPU-only, and human-reviewed before submission.
+
+# ============================================================================
+# Approach summary (optional but recommended)
+# ============================================================================
+methodology_summary: |
+  HireSense AI is an offline, deterministic candidate-ranker that parses the
+  job description into a structured hiring profile and streams all 100,000
+  candidates through source-aware feature extraction, trust checks, scoring,
+  and deterministic tie-breaking. Career-history evidence is weighted more
+  heavily than skill-list keywords so keyword stuffing does not dominate.
+  The scorer combines technical fit, experience quality, role trajectory,
+  logistics, and behavioral availability, then applies trust penalties and
+  exclusion rules for contradictory or low-confidence profiles. A reasoning
+  layer generates evidence-backed shortlist explanations without unsupported
+  claims. The final system runs fully on CPU, requires no network access
+  during ranking, preserves deterministic ordering, and produces a recruiter-
+  auditable top-100 shortlist in 148.41 seconds.
+
+# ============================================================================
+# Declarations
+# ============================================================================
+declarations:
+  read_submission_spec: true
+  code_is_original_work: true
+  no_collusion: true
+  honeypot_check_done: true
+  reproduction_tested: true
