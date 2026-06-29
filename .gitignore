@@ -52,6 +52,7 @@ data/*
 # Ignore outputs except gitkeep
 outputs/*
 !outputs/.gitkeep
+!outputs/finalsubmission.csv
 
 # Environment variables
 .env

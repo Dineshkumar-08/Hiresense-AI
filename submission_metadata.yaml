@@ -3,7 +3,7 @@
 # ============================================================================
 # Team identity
 # ============================================================================
-team_name: "HireSense-AI"
+team_name: "Hiresense-AI"
 
 primary_contact:
   name: "Dinesh Kumar"
@@ -22,7 +22,7 @@ github_repo: "https://github.com/Dineshkumar-08/Hiresense-AI"
 
 sandbox_link: "https://hiresense-ai-demo.streamlit.app/"
 
-reproduce_command: "python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out outputs/submission.csv --audit-out outputs/top-200-audit.csv"
+reproduce_command: "python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out ./hiresense-ai.csv --audit-out ./top-200-audit.csv"
 
 # ============================================================================
 # Compute environment

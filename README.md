@@ -16,7 +16,10 @@ python -m pip install -r requirements.txt
 Ranking command:
 
 ```bash
-python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out outputs/submission.csv --audit-out outputs/top-200-audit.csv
+python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out ./hiresense-ai.csv
+
+or if required with the audit for top 200 use the following command
+python rank.py --jd data/job_description.docx --candidates data/candidates.jsonl --out ./hiresense-ai.csv --audit-out outputs/top-200-audit.csv
 ```
 
 Validation command:
@@ -28,12 +31,12 @@ python scripts/final_validation.py
 Official submission-format validator:
 
 ```bash
-python data/validate_submission.py outputs/FINAL_SUBMISSION.csv
+python data/validate_submission.py ./hiresense-ai.csv
 ```
 
 ## Submission Readiness
 
-- Runtime result: `148.41 seconds`
+- Runtime result: `148.41 seconds` #note : the runtime may vary based on the compute service as of +/- 10%
 - Compute mode: CPU-only
 - Network policy: no network access during ranking
 - AI tools declared: ChatGPT, Claude, Codex, and Antigravity
@@ -51,7 +54,7 @@ HireSense AI parses the job description into a structured hiring profile, then s
 ## Outputs
 
 - Submission CSV: `outputs/submission.csv`
-- Final frozen submission: `outputs/FINAL_SUBMISSION.csv`
+- Final frozen submission: `./hiresense-ai.csv`
 - Validation report: `outputs/final-validation-report.md`
 - Runtime benchmark: `outputs/final-runtime-benchmark.md`
 
